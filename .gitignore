@@ -1,2 +1,5 @@
 # Project exclude paths
 /out/
+/src/balatrobot/best_params.json
+/src/balatrobot/results.csv
+/src/balatrobot/seeds.json
