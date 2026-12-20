@@ -28,6 +28,8 @@ ROUNDS_OF_TUNING = 15
 
 PARAMS = {
     "keep_high_cards": 3,
+    "flush_draw_size": 4,
+    "straight_draw_size": 4,
     "max_joker_price": 6,
     "buy_planets": True,
     "reroll_reserve": 10,
@@ -39,6 +41,8 @@ PARAMS = {
 
 TWEAKS = {
     "keep_high_cards": (1, 5, 1),
+    "flush_draw_size": (4, 5, 1),
+    "straight_draw_size": (4, 5, 1),
     "max_joker_price": (3, 12, 1),
     "reroll_reserve": (0, 25, 5),
     "max_rerolls": (0, 5, 1),
@@ -190,10 +194,33 @@ def best_hand(hand):
     return "high card", find_high_card(hand), False
 
 
+def suit_draw(hand, size):
+    suits = card_suits(hand)
+    for suit, count in Counter(suits).items():
+        if count == size:
+            return indices_of(suits, suit)
+    return None
+
+
+def straight_draw(hand, size):
+    ranks = card_ranks(hand)
+    first_index = {}
+    for i, rank in enumerate(ranks):
+        first_index.setdefault(rank_value(rank), i)
+    for window in straight_windows():
+        have = [first_index[value] for value in window if value in first_index]
+        if len(have) == size:
+            return have
+    return None
+
+
 def cards_to_keep(hand, play):
     best_count = rank_groups(hand)[1][0][1]
     if best_count >= 2:
         return set(play)
+    draw = suit_draw(hand, PARAMS["flush_draw_size"]) or straight_draw(hand, PARAMS["straight_draw_size"])
+    if draw:
+        return set(draw)
     ranks = card_ranks(hand)
     by_rank = sorted(range(len(hand)), key=lambda i: rank_value(ranks[i]), reverse=True)
     return set(by_rank[:PARAMS["keep_high_cards"]])
@@ -353,6 +380,12 @@ def load_seeds():
     return seeds
 
 
+def reset_files():
+    for path in (BEST_FILE, LOG_FILE):
+        if os.path.exists(path):
+            os.remove(path)
+
+
 def play_game(seed):
     rpc("menu")
     state = rpc("start", {"deck": "RED", "stake": "WHITE", "seed": seed})
@@ -379,14 +412,14 @@ def log_result(state, params):
         ])
 
 
-def average_ante(params, seeds):
+def average_score(params, seeds):
     PARAMS.update(params)
-    antes = []
+    rounds = []
     for seed in seeds:
         final = play_game(seed)
         log_result(final, params)
-        antes.append(final["ante_num"])
-    return sum(antes) / len(antes)
+        rounds.append(final["round_num"])
+    return sum(rounds) / len(rounds)
 
 
 def tweak(params):
@@ -412,15 +445,16 @@ def load_best():
 
 
 def main():
+    reset_files()
     seeds = load_seeds()
     best_params, best_score = load_best()
     if best_score is None:
-        best_score = average_ante(best_params, seeds)
+        best_score = average_score(best_params, seeds)
         save_best(best_params, best_score)
     print(f"Starting score: {best_score:.2f}")
     for round_number in range(ROUNDS_OF_TUNING):
         candidate = tweak(best_params)
-        score = average_ante(candidate, seeds)
+        score = average_score(candidate, seeds)
         print(f"Round {round_number + 1}: {score:.2f} vs best {best_score:.2f}")
         if score > best_score:
             best_params, best_score = candidate, score
