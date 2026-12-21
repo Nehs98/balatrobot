@@ -1122,7 +1122,8 @@ def test_discard_prioritizes_purple_seal_and_preserves_scoring_modifiers():
     assert 8 not in discard
 
 
-def test_joker_replacement_requires_a_quality_improvement():
+def test_joker_replacement_requires_a_quality_improvement(monkeypatch):
+    monkeypatch.setitem(bot.PARAMS, "reroll_reserve", 0)
     existing = [
         card("2", "H", key=f"j_{index}", cost={"buy": 4, "sell": 2})
         for index in range(5)
@@ -1169,7 +1170,8 @@ def test_joker_replacement_caps_cash_outlay_to_configured_margin():
     assert bot.joker_replacement(state) is None
 
 
-def test_joker_replacement_uses_sale_proceeds_but_respects_affordability():
+def test_joker_replacement_uses_sale_proceeds_but_respects_affordability(monkeypatch):
+    monkeypatch.setitem(bot.PARAMS, "reroll_reserve", 0)
     existing = [
         card("2", "H", key=f"j_{index}", cost={"buy": 4, "sell": 2})
         for index in range(5)
@@ -1193,7 +1195,8 @@ def test_joker_replacement_uses_sale_proceeds_but_respects_affordability():
     assert bot.joker_replacement(state) is None
 
 
-def test_joker_replacement_picks_best_upgrade_then_lowest_price():
+def test_joker_replacement_picks_best_upgrade_then_lowest_price(monkeypatch):
+    monkeypatch.setitem(bot.PARAMS, "reroll_reserve", 0)
     existing = [
         card("2", "H", key=f"j_{index}", cost={"buy": 4, "sell": 2})
         for index in range(5)
@@ -1281,6 +1284,25 @@ def test_load_best_recalculates_score_for_old_parameter_schema(tmp_path, monkeyp
 
     assert params["max_joker_price"] == 7
     assert params["joker_synergy_bonus"] == bot.PARAMS["joker_synergy_bonus"]
+    assert score is None
+
+
+def test_load_best_discards_retired_tuning_parameters(tmp_path, monkeypatch):
+    best_file = tmp_path / "best_params.json"
+    best_file.write_text(
+        json.dumps(
+            {
+                "params": {"keep_high_cards": 4, "shop_full_buffoon_penalty": 8},
+                "score": 9.75,
+            }
+        )
+    )
+    monkeypatch.setattr(bot, "BEST_FILE", best_file)
+
+    params, score = bot.load_best()
+
+    assert params["keep_high_cards"] == 4
+    assert "shop_full_buffoon_penalty" not in params
     assert score is None
 
 
@@ -1643,7 +1665,7 @@ def test_blind_skip_calls_skip_for_selected_small_blind(monkeypatch):
 
 def test_shop_options_include_affordable_packs():
     state = {
-        "money": 6,
+        "money": 14,
         "jokers": {"count": 0, "limit": 5},
         "consumables": {"count": 0, "limit": 2},
         "packs": {
@@ -2060,12 +2082,67 @@ def test_planet_pack_card_is_selected_without_targets(monkeypatch):
     )
     state = {
         "pack": {"cards": [{"key": "c_mercury", "set": "PLANET"}]},
+        "consumables": {"cards": [], "count": 0, "limit": 2},
         "hand": {"cards": [card("A", "H")]},
     }
 
     bot.pack_action(state)
 
     assert calls == [("pack", {"card": 0})]
+
+
+@pytest.mark.parametrize("count", [0, 2, 3])
+@pytest.mark.parametrize("edition", [None, "NEGATIVE"])
+def test_planet_pack_card_respects_consumable_room(monkeypatch, count, edition):
+    calls = []
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
+    state = {
+        "pack": {
+            "cards": [
+                {
+                    "key": "c_mercury",
+                    "set": "PLANET",
+                    "modifier": {"edition": edition},
+                }
+            ]
+        },
+        "consumables": {
+            "cards": [{"key": "c_empress", "set": "TAROT"} for _ in range(count)],
+            "count": count,
+            "limit": 2,
+        },
+    }
+
+    bot.pack_action(state)
+
+    expected = {"skip": True} if count >= 2 and edition is None else {"card": 0}
+    assert calls == [("pack", expected)]
+
+
+def test_pack_skips_full_planet_slots_and_selects_later_card(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
+    state = {
+        "pack": {
+            "cards": [
+                {"key": "c_mercury", "set": "PLANET"},
+                {"key": "c_mars", "set": "PLANET", "modifier": {"edition": "NEGATIVE"}},
+            ]
+        },
+        "consumables": {
+            "cards": [{"key": "c_empress", "set": "TAROT"} for _ in range(2)],
+            "count": 2,
+            "limit": 2,
+        },
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"card": 1})]
 
 
 def test_ankh_is_used_without_cards_when_preconditions_are_met(monkeypatch):
@@ -2186,7 +2263,7 @@ def test_shop_returns_opened_pack_state(monkeypatch):
         },
         "shop": {"cards": []},
         "vouchers": {"cards": []},
-        "money": 10,
+        "money": 14,
         "round": {"reroll_cost": 5},
     }
     opened = {
@@ -2351,9 +2428,10 @@ def test_blind_statuses_other_than_select_are_not_skipped(monkeypatch):
     assert calls == [("select", None)] * 4
 
 
-def test_shop_consumable_sell_rechecks_fresh_indices(monkeypatch):
+def test_shop_consumable_sell_only_for_affordable_planet(monkeypatch):
     calls = []
     monkeypatch.setitem(bot.PARAMS, "max_rerolls", 0)
+    monkeypatch.setattr(bot, "SHOP_ACTION_LIMIT", 2)
     state = {
         "jokers": {"cards": [], "count": 0, "limit": 5},
         "consumables": {
@@ -2361,7 +2439,7 @@ def test_shop_consumable_sell_rechecks_fresh_indices(monkeypatch):
             "count": 1,
             "limit": 1,
         },
-        "shop": {"cards": []},
+        "shop": {"cards": [{"key": "c_mars", "set": "PLANET", "cost": {"buy": 2}}]},
         "vouchers": {"cards": []},
         "money": 20,
         "round": {"reroll_cost": 5},
@@ -2372,6 +2450,14 @@ def test_shop_consumable_sell_rechecks_fresh_indices(monkeypatch):
         if method == "sell":
             state["consumables"] = {"cards": [], "count": 0, "limit": 1}
             return state
+        if method == "buy":
+            state["shop"]["cards"] = []
+            state["consumables"] = {
+                "cards": [{"key": "c_mars", "set": "PLANET"}],
+                "count": 1,
+                "limit": 1,
+            }
+            return state
         if method == "next_round":
             return state
         return state
@@ -2379,4 +2465,568 @@ def test_shop_consumable_sell_rechecks_fresh_indices(monkeypatch):
     monkeypatch.setattr(bot, "rpc", fake_rpc)
     bot.shop(state)
 
-    assert calls == [("sell", {"consumable": 0}), ("next_round", None)]
+    assert calls == [
+        ("sell", {"consumable": 0}),
+        ("buy", {"card": 0}),
+        ("next_round", None),
+    ]
+
+
+def shop_test_state():
+    return {
+        "money": 20,
+        "jokers": {"cards": [], "count": 0, "limit": 5},
+        "consumables": {"cards": [], "count": 0, "limit": 2},
+        "shop": {"cards": []},
+        "vouchers": {"cards": []},
+        "packs": {"cards": []},
+        "round": {"reroll_cost": 5},
+    }
+
+
+@pytest.mark.parametrize("kind", ["joker", "planet", "tarot", "playing", "pack", "voucher"])
+def test_shop_offers_respect_reserve_and_free_offers(kind):
+    state = shop_test_state()
+    offers = {
+        "joker": ("shop", {"set": "JOKER", "key": "j_joker", "cost": {"buy": 4}}),
+        "planet": ("shop", {"set": "PLANET", "key": "c_mars", "cost": {"buy": 4}}),
+        "tarot": ("shop", {"set": "TAROT", "key": "c_empress", "cost": {"buy": 4}}),
+        "playing": (
+            "shop",
+            {"set": "ENHANCED", "modifier": {"enhancement": "MULT"}, "cost": {"buy": 4}},
+        ),
+        "pack": ("packs", {"key": "p_arcana_normal_1", "cost": {"buy": 4}}),
+        "voucher": ("vouchers", {"cost": {"buy": 4}}),
+    }
+    area, offer = offers[kind]
+    state[area]["cards"].append(offer)
+    state["money"] = bot.PARAMS["reroll_reserve"] + 3
+    assert bot.shop_options(state) == []
+    state["money"] += 1
+    assert len(bot.shop_options(state)) == 1
+    state["money"] = 0
+    offer["cost"]["buy"] = 0
+    assert len(bot.shop_options(state)) == 1
+
+
+def test_shop_compares_offers_by_net_value_then_price():
+    state = shop_test_state()
+    state["shop"]["cards"] = [
+        {"set": "PLANET", "key": "c_mars", "cost": {"buy": 3}},
+        {"set": "JOKER", "key": "j_joker", "cost": {"buy": 6}},
+    ]
+    state["vouchers"]["cards"] = [{"cost": {"buy": 10}}]
+    state["packs"]["cards"] = [{"key": "p_arcana_normal_1", "cost": {"buy": 4}}]
+
+    assert bot.shop_options(state)[0] == (0, 6, 1)
+    state["shop"]["cards"][1]["state"] = {"debuff": True}
+    assert bot.shop_options(state)[0] == (0, 3, 0)
+
+
+def test_shop_respects_slots_and_supported_consumables():
+    state = shop_test_state()
+    state["jokers"].update(count=5, cards=[card("2", "H", key="j_existing")] * 5)
+    state["consumables"].update(count=2, cards=[{"set": "PLANET"}] * 2)
+    state["shop"]["cards"] = [
+        {"set": "JOKER", "key": "j_joker", "cost": {"buy": 2}},
+        {"set": "TAROT", "key": "c_empress", "cost": {"buy": 2}},
+        {"set": "SPECTRAL", "key": "c_unknown", "cost": {"buy": 2}},
+    ]
+    state["packs"]["cards"] = [
+        {"key": "p_buffoon_normal_1", "cost": {"buy": 4}},
+        {"key": "p_celestial_normal_1", "cost": {"buy": 4}},
+    ]
+    assert bot.shop_options(state) == [(2, 4, 1)]
+    state["shop"]["cards"][1]["modifier"] = {"edition": "NEGATIVE"}
+    assert (0, 2, 1) in bot.shop_options(state)
+    state["packs"]["cards"][0]["cost"]["buy"] = 0
+    assert (2, 0, 0) not in bot.shop_options(state)
+
+
+@pytest.mark.parametrize("price", [0, 4])
+def test_shop_skips_buffoon_packs_when_joker_slots_are_full(monkeypatch, price):
+    state = shop_test_state()
+    state["jokers"].update(cards=[card("2", "H", key="j_old")], count=1, limit=1)
+    state["packs"]["cards"] = [
+        {"key": "p_buffoon_normal_1", "cost": {"buy": price}}
+    ]
+    monkeypatch.setitem(bot.PARAMS, "max_rerolls", 0)
+    calls = []
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or state
+    )
+
+    assert bot.shop_options(state) == []
+    bot.shop(state)
+    assert calls == [("next_round", None)]
+    state["jokers"]["limit"] = 2
+    assert bot.shop_options(state) == [(2, price, 0)]
+
+
+def test_shop_consumable_and_playing_card_switches(monkeypatch):
+    state = shop_test_state()
+    state["shop"]["cards"] = [
+        {"set": "TAROT", "key": "c_empress", "cost": {"buy": 2}},
+        {"set": "ENHANCED", "cost": {"buy": 2}},
+    ]
+    assert len(bot.shop_options(state)) == 2
+    monkeypatch.setitem(bot.PARAMS, "buy_consumables", False)
+    monkeypatch.setitem(bot.PARAMS, "buy_playing_cards", False)
+    assert bot.shop_options(state) == []
+
+
+def test_shop_penalizes_risky_spectral_consumables(monkeypatch):
+    state = shop_test_state()
+    state["shop"]["cards"] = [
+        {"set": "SPECTRAL", "key": "c_wraith", "cost": {"buy": 0}},
+        {"set": "SPECTRAL", "key": "c_black_hole", "cost": {"buy": 2}},
+    ]
+    assert bot.shop_options(state) == [(0, 2, 1)]
+    monkeypatch.setitem(bot.PARAMS, "shop_risky_consumable_penalty", 0)
+    assert bot.shop_options(state)[0] == (0, 0, 0)
+
+
+def test_shop_replacement_respects_reserve_and_eternal_jokers():
+    state = shop_test_state()
+    existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+    state["jokers"].update(cards=[existing], count=1, limit=1)
+    state["shop"]["cards"] = [
+        card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+    ]
+    state["money"] = bot.PARAMS["reroll_reserve"] + 1
+    assert bot.joker_replacement(state) is None
+    state["money"] += 1
+    assert bot.joker_replacement(state) == (0, 0)
+    existing["modifier"]["eternal"] = True
+    assert bot.joker_replacement(state) is None
+
+
+def test_shop_never_sells_negative_joker_to_make_room():
+    state = shop_test_state()
+    existing = card(
+        "2", "H", key="j_old", cost={"buy": 4, "sell": 2}, edition="NEGATIVE"
+    )
+    state["jokers"].update(cards=[existing], count=1, limit=1)
+    state["shop"]["cards"] = [
+        card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+    ]
+    assert bot.joker_replacement(state) is None
+    state["shop"]["cards"][0]["modifier"]["edition"] = "NEGATIVE"
+    assert bot.shop_options(state)[0] == (0, 4, 0)
+
+
+def test_shop_does_not_sell_for_unidentified_replacements():
+    state = shop_test_state()
+    existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+    upgrade = card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+    del upgrade["key"]
+    state["jokers"].update(cards=[existing], count=1, limit=1)
+    state["shop"]["cards"] = [upgrade]
+    assert bot.joker_replacement(state) is None
+    state["consumables"].update(
+        cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+    )
+    state["shop"]["cards"] = [{"set": "PLANET", "cost": {"buy": 2}}]
+    assert bot.shop_consumable_sale(state) is None
+
+
+def test_shop_replacement_sells_then_buys_the_selected_joker(monkeypatch):
+    state = shop_test_state()
+    existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+    upgrade = card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+    state["jokers"].update(cards=[existing], count=1, limit=1)
+    state["shop"]["cards"] = [upgrade]
+    monkeypatch.setitem(bot.PARAMS, "max_rerolls", 0)
+    monkeypatch.setattr(bot, "SHOP_ACTION_LIMIT", 2)
+    calls = []
+
+    def fake_rpc(method, params=None):
+        calls.append((method, params))
+        if method == "sell":
+            state["jokers"].update(cards=[], count=0)
+            state["money"] += 2
+        elif method == "buy":
+            state["jokers"].update(cards=[upgrade], count=1)
+            state["shop"]["cards"] = []
+            state["money"] -= 4
+        return state
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+    bot.shop(state)
+    assert calls == [
+        ("sell", {"joker": 0}),
+        ("buy", {"card": 0}),
+        ("next_round", None),
+    ]
+
+
+@pytest.mark.parametrize("kind", ["joker", "consumable"])
+def test_shop_buy_after_sale_matches_the_selected_edition(monkeypatch, kind):
+    state = shop_test_state()
+    monkeypatch.setitem(bot.PARAMS, "max_rerolls", 0)
+    if kind == "joker":
+        existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+        state["jokers"].update(cards=[existing], count=1, limit=1)
+        other = card("2", "H", key="j_new", cost={"buy": 4, "sell": 2})
+        selected = card(
+            "2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL"
+        )
+        state["shop"]["cards"] = [other, selected]
+    else:
+        state["consumables"].update(
+            cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+        )
+        selected = {
+            "set": "PLANET",
+            "key": "c_mars",
+            "cost": {"buy": 2},
+            "modifier": {"edition": "FOIL"},
+        }
+        other = {
+            "set": "PLANET",
+            "key": "c_mars",
+            "cost": {"buy": 2},
+            "modifier": {"edition": "HOLO"},
+        }
+        state["shop"]["cards"] = [selected, other]
+    selected["id"] = 1
+    other["id"] = 2
+    calls = []
+
+    def fake_rpc(method, params=None):
+        calls.append((method, params))
+        if method == "sell":
+            selected["id"] = 8
+            other["id"] = 9
+            state["shop"]["cards"] = [other, selected]
+            state["jokers"].update(cards=[], count=0)
+            state["consumables"].update(cards=[], count=0)
+            state["money"] += 2
+        elif method == "buy":
+            state["shop"]["cards"] = []
+        return state
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+    bot.shop(state)
+    assert calls[1] == ("buy", {"card": 1})
+
+
+@pytest.mark.parametrize("kind", ["joker", "consumable"])
+def test_shop_does_not_sell_for_duplicate_offers(monkeypatch, kind):
+    state = shop_test_state()
+    monkeypatch.setitem(bot.PARAMS, "max_rerolls", 0)
+    if kind == "joker":
+        existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+        state["jokers"].update(cards=[existing], count=1, limit=1)
+        offer = card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+    else:
+        state["consumables"].update(
+            cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+        )
+        offer = {"set": "PLANET", "key": "c_mars", "cost": {"buy": 2}}
+    state["shop"]["cards"] = [
+        dict(offer, id=1, state={"highlight": False}),
+        dict(
+            offer,
+            id=2,
+            state={"highlight": True},
+        ),
+    ]
+    calls = []
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or state
+    )
+
+    bot.shop(state)
+    state["shop"]["cards"].reverse()
+    bot.shop(state)
+    assert calls == [("next_round", None), ("next_round", None)]
+
+
+@pytest.mark.parametrize("kind", ["joker", "consumable"])
+def test_shop_distinguishes_same_offer_at_different_prices(monkeypatch, kind):
+    state = shop_test_state()
+    monkeypatch.setitem(bot.PARAMS, "max_rerolls", 0)
+    if kind == "joker":
+        existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+        state["jokers"].update(cards=[existing], count=1, limit=1)
+        selected = card(
+            "2", "H", key="j_new", cost={"buy": 3, "sell": 2}, edition="FOIL"
+        )
+    else:
+        state["consumables"].update(
+            cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+        )
+        selected = {"set": "PLANET", "key": "c_mars", "cost": {"buy": 2}}
+    other = {
+        **selected,
+        "cost": {**selected["cost"], "buy": selected["cost"]["buy"] + 1},
+    }
+    state["shop"]["cards"] = [dict(other, id=1), dict(selected, id=2)]
+    calls = []
+
+    def fake_rpc(method, params=None):
+        calls.append((method, params))
+        if method == "sell":
+            state["jokers"].update(cards=[], count=0)
+            state["consumables"].update(cards=[], count=0)
+            state["money"] += 2
+            state["shop"]["cards"] = [dict(selected, id=8), dict(other, id=9)]
+        elif method == "buy":
+            state["shop"]["cards"] = []
+        return state
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+    bot.shop(state)
+
+    assert calls[:2] == [("sell", {kind: 0}), ("buy", {"card": 0})]
+
+
+@pytest.mark.parametrize("kind", ["joker", "consumable"])
+@pytest.mark.parametrize(
+    ("limit", "expected"), [(2, ["buy"]), (3, ["buy", "sell", "buy"])]
+)
+def test_shop_counts_both_replacement_actions(monkeypatch, kind, limit, expected):
+    state = shop_test_state()
+    if kind == "joker":
+        existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+        state["jokers"].update(cards=[existing], count=1, limit=1)
+        offer = card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+    else:
+        state["consumables"].update(
+            cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+        )
+        offer = {"set": "PLANET", "key": "c_mars", "cost": {"buy": 2}}
+    state["shop"]["cards"] = [offer]
+    state["vouchers"]["cards"] = [{"cost": {"buy": 1}}]
+    state["packs"]["cards"] = [
+        {"key": "p_arcana_normal_1", "cost": {"buy": 6}}
+    ]
+    monkeypatch.setattr(bot, "SHOP_ACTION_LIMIT", limit)
+    monkeypatch.setitem(bot.PARAMS, "max_rerolls", 0)
+    calls = []
+
+    def fake_rpc(method, params=None):
+        calls.append((method, params))
+        if method == "sell":
+            state["jokers"].update(cards=[], count=0)
+            state["consumables"].update(cards=[], count=0)
+            state["money"] += 2
+        elif method == "buy" and "voucher" in params:
+            state["vouchers"]["cards"] = []
+            state["money"] -= 1
+        elif method == "buy":
+            state["shop"]["cards"] = []
+        return state
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+    with pytest.raises(RuntimeError, match="Shop loop"):
+        bot.shop(state)
+    assert [method for method, _ in calls] == expected
+
+
+@pytest.mark.parametrize("kind", ["joker", "consumable"])
+def test_shop_reports_ambiguous_offers_after_sale(monkeypatch, kind):
+    state = shop_test_state()
+    if kind == "joker":
+        existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+        state["jokers"].update(cards=[existing], count=1, limit=1)
+        offer = card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+    else:
+        state["consumables"].update(
+            cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+        )
+        offer = {"set": "PLANET", "key": "c_mars", "cost": {"buy": 2}}
+    state["shop"]["cards"] = [dict(offer, id=1)]
+    calls = []
+
+    def fake_rpc(method, params=None):
+        calls.append((method, params))
+        state["shop"]["cards"] = [dict(offer, id=2), dict(offer, id=3)]
+        return state
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+    with pytest.raises(RuntimeError, match="became ambiguous after sale"):
+        bot.shop(state)
+    assert len(calls) == 1
+    assert calls[0][0] == "sell"
+
+
+@pytest.mark.parametrize("kind", ["joker", "consumable"])
+@pytest.mark.parametrize("changed_field", ["key", "set", "edition", "cost"])
+def test_shop_reports_offer_changed_after_sale(monkeypatch, kind, changed_field):
+    state = shop_test_state()
+    if kind == "joker":
+        existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+        state["jokers"].update(cards=[existing], count=1, limit=1)
+        offer = card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+    else:
+        state["consumables"].update(
+            cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+        )
+        offer = {"set": "PLANET", "key": "c_mars", "cost": {"buy": 2}}
+    state["shop"]["cards"] = [dict(offer, id=1)]
+
+    def fake_rpc(method, params=None):
+        assert method == "sell"
+        changed = dict(offer, id=2)
+        if changed_field == "key":
+            changed["key"] = "different_key"
+        elif changed_field == "set":
+            changed["set"] = "DEFAULT"
+        elif changed_field == "edition":
+            changed["modifier"] = {"edition": "HOLO"}
+        else:
+            changed["cost"] = {**offer["cost"], "buy": offer["cost"]["buy"] + 1}
+        state["shop"]["cards"] = [changed]
+        return state
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+    with pytest.raises(RuntimeError, match="disappeared after sale"):
+        bot.shop(state)
+
+
+@pytest.mark.parametrize("kind", ["joker", "consumable"])
+def test_shop_accepts_mutable_offer_state_after_sale(monkeypatch, kind):
+    state = shop_test_state()
+    monkeypatch.setitem(bot.PARAMS, "max_rerolls", 0)
+    if kind == "joker":
+        existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+        state["jokers"].update(cards=[existing], count=1, limit=1)
+        offer = card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+    else:
+        state["consumables"].update(
+            cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+        )
+        offer = {"set": "PLANET", "key": "c_mars", "cost": {"buy": 2}}
+    state["shop"]["cards"] = [dict(offer, id=1)]
+    calls = []
+
+    def fake_rpc(method, params=None):
+        calls.append((method, params))
+        if method == "sell":
+            state["shop"]["cards"] = [dict(offer, id=2, state={"debuff": True})]
+            state["money"] += 2
+        elif method == "buy":
+            state["shop"]["cards"] = []
+        return state
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+    bot.shop(state)
+    assert calls == [
+        ("sell", {kind: 0}),
+        ("buy", {"card": 0}),
+        ("next_round", None),
+    ]
+
+
+@pytest.mark.parametrize("kind", ["joker", "consumable"])
+def test_shop_reports_missing_offer_after_sale(monkeypatch, kind):
+    state = shop_test_state()
+    if kind == "joker":
+        existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+        upgrade = card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+        state["jokers"].update(cards=[existing], count=1, limit=1)
+        state["shop"]["cards"] = [upgrade]
+    else:
+        state["consumables"].update(
+            cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+        )
+        state["shop"]["cards"] = [
+            {"set": "PLANET", "key": "c_mars", "cost": {"buy": 2}}
+        ]
+
+    def fake_rpc(method, params=None):
+        assert method == "sell"
+        state["shop"]["cards"] = []
+        return state
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+    with pytest.raises(RuntimeError, match="disappeared after"):
+        bot.shop(state)
+
+
+def test_shop_does_not_sell_consumables_without_viable_planet():
+    state = shop_test_state()
+    state["consumables"].update(
+        cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+    )
+    assert bot.shop_consumable_sale(state) is None
+    state["shop"]["cards"] = [
+        {"set": "PLANET", "key": "c_mars", "cost": {"buy": 3}}
+    ]
+    state["money"] = bot.PARAMS["reroll_reserve"] + 2
+    assert bot.shop_consumable_sale(state) is None
+
+
+@pytest.mark.parametrize("consumable_value", [0, 100])
+def test_planet_sale_is_independent_of_other_consumable_value(monkeypatch, consumable_value):
+    state = shop_test_state()
+    state["consumables"].update(
+        cards=[{"set": "TAROT", "key": "c_empress"}], count=1, limit=1
+    )
+    state["shop"]["cards"] = [
+        {"set": "PLANET", "key": "c_mars", "cost": {"buy": 4}}
+    ]
+    monkeypatch.setitem(bot.PARAMS, "shop_consumable_value", consumable_value)
+    monkeypatch.setitem(bot.PARAMS, "shop_planet_value", 9)
+    monkeypatch.setitem(bot.PARAMS, "shop_min_value", 5)
+    assert bot.shop_consumable_sale(state) == (0, 0)
+    monkeypatch.setitem(bot.PARAMS, "shop_planet_value", 8)
+    assert bot.shop_consumable_sale(state) is None
+
+
+def test_shop_does_not_sell_negative_consumable_to_make_room():
+    state = shop_test_state()
+    state["consumables"].update(
+        cards=[{"set": "TAROT", "key": "c_empress", "modifier": {"edition": "NEGATIVE"}}],
+        count=1,
+        limit=1,
+    )
+    state["shop"]["cards"] = [
+        {"set": "PLANET", "key": "c_mars", "cost": {"buy": 2}}
+    ]
+    assert bot.shop_consumable_sale(state) is None
+
+
+def test_reroll_checks_cost_reserve_limit_and_kept_offers():
+    state = shop_test_state()
+    state["money"] = bot.PARAMS["reroll_reserve"] + 5
+    assert bot.can_reroll(state, 0)
+    assert not bot.can_reroll(state, bot.PARAMS["max_rerolls"])
+    state["money"] -= 1
+    assert not bot.can_reroll(state, 0)
+    state["money"] = 30
+    state["round"]["reroll_cost"] = bot.PARAMS["reroll_expected_value"]
+    assert bot.can_reroll(state, 0)
+    state["round"]["reroll_cost"] = bot.PARAMS["reroll_expected_value"] + 1
+    assert not bot.can_reroll(state, 0)
+    state["round"]["reroll_cost"] = 0
+    state["shop"]["cards"] = [
+        {"set": "JOKER", "key": "j_joker", "cost": {"buy": 4}}
+    ]
+    assert not bot.can_reroll(state, 0)
+    state["shop"]["cards"][0]["state"] = {"debuff": True}
+    assert bot.can_reroll(state, 0)
+
+
+def test_reroll_can_search_with_full_joker_slots_but_keeps_an_upgrade():
+    state = shop_test_state()
+    existing = card("2", "H", key="j_old", cost={"buy": 4, "sell": 2})
+    state["jokers"].update(cards=[existing], count=1, limit=1)
+    assert bot.can_reroll(state, 0)
+    state["shop"]["cards"] = [
+        card("2", "H", key="j_new", cost={"buy": 4, "sell": 2}, edition="FOIL")
+    ]
+    assert not bot.can_reroll(state, 0)
+
+
+def test_reroll_ignores_offer_that_would_spend_the_reserve():
+    state = shop_test_state()
+    state["money"] = bot.PARAMS["reroll_reserve"] + 5
+    state["shop"]["cards"] = [
+        {"set": "JOKER", "key": "j_joker", "cost": {"buy": 6}}
+    ]
+    assert bot.can_reroll(state, 0)
+    state["shop"]["cards"][0]["cost"]["buy"] = 5
+    assert not bot.can_reroll(state, 0)

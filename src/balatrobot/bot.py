@@ -75,6 +75,22 @@ PARAMS = {
     "max_pack_price": 6,
     "sell_weak_consumables": True,
     "rearrange_for_effects": False,
+    "buy_consumables": True,
+    "buy_playing_cards": True,
+    "shop_joker_value": 14,
+    "shop_planet_value": 9,
+    "shop_consumable_value": 7,
+    "shop_risky_consumable_penalty": 10,
+    "shop_playing_card_value": 3,
+    "shop_playing_modifier_bonus": 3,
+    "shop_pack_value": 10,
+    "shop_jumbo_pack_bonus": 1,
+    "shop_mega_pack_bonus": 3,
+    "shop_voucher_value": 16,
+    "shop_cost_weight": 1,
+    "shop_min_value": 1,
+    "reroll_expected_value": 8,
+    "reroll_keep_value": 4,
 }
 
 TWEAKS = {
@@ -92,6 +108,20 @@ TWEAKS = {
     "joker_synergy_bonus": (0, 8, 1),
     "swap_score_margin": (1, 6, 1),
     "max_pack_price": (0, 12, 1),
+    "shop_joker_value": (0, 30, 1),
+    "shop_planet_value": (0, 30, 1),
+    "shop_consumable_value": (0, 30, 1),
+    "shop_risky_consumable_penalty": (0, 20, 1),
+    "shop_playing_card_value": (0, 30, 1),
+    "shop_playing_modifier_bonus": (0, 12, 1),
+    "shop_pack_value": (0, 30, 1),
+    "shop_jumbo_pack_bonus": (0, 10, 1),
+    "shop_mega_pack_bonus": (0, 10, 1),
+    "shop_voucher_value": (0, 30, 1),
+    "shop_cost_weight": (0, 5, 1),
+    "shop_min_value": (0, 20, 1),
+    "reroll_expected_value": (0, 20, 1),
+    "reroll_keep_value": (0, 20, 1),
 }
 
 ACTION_COUNTS = Counter()
@@ -1258,7 +1288,7 @@ def sellable_consumable(state):
         return None
     cards = consumables.get("cards", [])
     for index, card in enumerate(cards):
-        if card.get("set") != "PLANET":
+        if card.get("set") != "PLANET" and card_modifier(card, "edition") != "NEGATIVE":
             return index
     return None
 
@@ -1285,41 +1315,134 @@ def is_full(area):
     return area["count"] >= area["limit"]
 
 
+def shop_affordable(money, price):
+    return price <= money and (price == 0 or money - price >= PARAMS["reroll_reserve"])
+
+
+def shop_card_value(card, state):
+    card_set = card.get("set")
+    if card_set == "JOKER":
+        if card["cost"]["buy"] > PARAMS["max_joker_price"]:
+            return None
+        if is_full(state["jokers"]) and card_modifier(card, "edition") != "NEGATIVE":
+            return None
+        return PARAMS["shop_joker_value"] + joker_score(card)
+    if card_set in {"PLANET", "TAROT", "SPECTRAL"}:
+        if is_full(state["consumables"]) and card_modifier(card, "edition") != "NEGATIVE":
+            return None
+        if card_set == "PLANET":
+            return PARAMS["shop_planet_value"] if PARAMS["buy_planets"] else None
+        if not PARAMS["buy_consumables"] or consumable_target_count(card) is None:
+            return None
+        if card.get("key") in {"c_judgement", "c_wraith", "c_soul"} and is_full(
+            state["jokers"]
+        ):
+            return None
+        value = PARAMS["shop_consumable_value"]
+        if card.get("key") in {
+            "c_wraith",
+            "c_ankh",
+            "c_hex",
+            "c_ectoplasm",
+            "c_ouija",
+            "c_immolate",
+        }:
+            value -= PARAMS["shop_risky_consumable_penalty"]
+        return value
+    if card_set in {"DEFAULT", "ENHANCED"} and PARAMS["buy_playing_cards"]:
+        bonus = any(
+            card_modifier(card, field) for field in ("enhancement", "edition", "seal")
+        )
+        return PARAMS["shop_playing_card_value"] + (
+            PARAMS["shop_playing_modifier_bonus"] if bonus else 0
+        )
+    return None
+
+
+def shop_net_value(value, price):
+    return value - price * PARAMS["shop_cost_weight"]
+
+
+def matching_shop_offers(cards, offer):
+    signature = {
+        key: value
+        for key, value in offer.items()
+        if key not in {"id", "state"}
+    }
+    return [
+        index
+        for index, card in enumerate(cards)
+        if {
+            key: value
+            for key, value in card.items()
+            if key not in {"id", "state"}
+        }
+        == signature
+    ]
+
+
 def shop_options(state):
-    joker_full = is_full(state["jokers"])
-    consumables_full = is_full(state["consumables"])
     options = []
-    packs = state.get("packs", {}).get("cards", [])
-    if PARAMS["buy_packs"]:
-        for index, pack in enumerate(packs):
-            cost = pack.get("cost", {}).get("buy")
-            if (
-                isinstance(cost, int)
-                and cost <= state["money"]
-                and cost <= PARAMS["max_pack_price"]
-            ):
-                options.append((2, cost, index))
     for index, card in enumerate(state["shop"]["cards"]):
         price = card["cost"]["buy"]
-        if price > state["money"]:
-            continue
-        if (
-            card["set"] == "JOKER"
-            and not joker_full
-            and price <= PARAMS["max_joker_price"]
-        ):
-            options.append((0, price, index))
-        elif card["set"] == "PLANET" and PARAMS["buy_planets"] and not consumables_full:
-            options.append((1, price, index))
-    return sorted(options)
+        value = shop_card_value(card, state)
+        if value is not None and shop_affordable(state["money"], price):
+            options.append((shop_net_value(value, price), 0, price, index))
+    if PARAMS["buy_packs"]:
+        for index, pack in enumerate(state.get("packs", {}).get("cards", [])):
+            cost = pack.get("cost", {}).get("buy")
+            key = pack.get("key", "")
+            if (
+                isinstance(cost, int)
+                and cost <= PARAMS["max_pack_price"]
+                and shop_affordable(state["money"], cost)
+                and not (key.startswith("p_buffoon_") and is_full(state["jokers"]))
+            ):
+                value = PARAMS["shop_pack_value"]
+                if "_jumbo_" in key:
+                    value += PARAMS["shop_jumbo_pack_bonus"]
+                elif "_mega_" in key:
+                    value += PARAMS["shop_mega_pack_bonus"]
+                options.append(
+                    (shop_net_value(value, cost), 2, cost, index)
+                )
+    if PARAMS["buy_vouchers"]:
+        for index, voucher in enumerate(state.get("vouchers", {}).get("cards", [])):
+            price = voucher["cost"]["buy"]
+            if shop_affordable(state["money"], price):
+                options.append(
+                    (shop_net_value(PARAMS["shop_voucher_value"], price), 3, price, index)
+                )
+    replacement = joker_replacement(state)
+    if replacement is not None:
+        weakest, index = replacement
+        old = state["jokers"]["cards"][weakest]
+        card = state["shop"]["cards"][index]
+        net_price = card["cost"]["buy"] - old.get("cost", {}).get("sell", 0)
+        value = PARAMS["shop_joker_value"] + joker_score(card) - joker_score(old)
+        options.append((shop_net_value(value, net_price), 4, net_price, index))
+    sale = shop_consumable_sale(state)
+    if sale is not None:
+        held_index, offer_index = sale
+        held = state["consumables"]["cards"][held_index]
+        offer = state["shop"]["cards"][offer_index]
+        net_price = offer["cost"]["buy"] - held.get("cost", {}).get("sell", 0)
+        value = shop_net_value(PARAMS["shop_planet_value"], net_price)
+        options.append((value, 5, net_price, offer_index))
+    eligible = [option for option in options if option[0] >= PARAMS["shop_min_value"]]
+    return [
+        (kind, price, index)
+        for _, kind, price, index in sorted(
+            eligible, key=lambda option: (-option[0], option[2], option[1], option[3])
+        )
+    ]
 
 
 def affordable_voucher(state):
     if not PARAMS["buy_vouchers"]:
         return None
     for index, card in enumerate(state["vouchers"]["cards"]):
-        available = max(0, state["money"] - PARAMS["reroll_reserve"])
-        if card["cost"]["buy"] <= available:
+        if shop_affordable(state["money"], card["cost"]["buy"]):
             return index
     return None
 
@@ -1332,6 +1455,7 @@ def weakest_joker(state):
         if not any(
             modifier.get("eternal") for modifier in card_field_maps(card, "modifier")
         )
+        and card_modifier(card, "edition") != "NEGATIVE"
     ]
     if not sellable:
         return None
@@ -1361,11 +1485,18 @@ def better_shop_joker(state, weakest_card):
     candidates = []
     for card_index, card in enumerate(state["shop"]["cards"]):
         price = card["cost"]["buy"]
-        if card["set"] != "JOKER" or price > PARAMS["max_joker_price"]:
+        if (
+            card["set"] != "JOKER"
+            or card.get("key") is None
+            or card_modifier(card, "edition") == "NEGATIVE"
+            or price > PARAMS["max_joker_price"]
+            or len(matching_shop_offers(state["shop"]["cards"], card)) != 1
+        ):
             continue
         if (
             price > state["money"] + weakest_sell_value
             or price > weakest_sell_value + PARAMS["sell_price_margin"]
+            or not shop_affordable(state["money"] + weakest_sell_value, price)
         ):
             continue
         score = joker_score(card)
@@ -1390,10 +1521,66 @@ def joker_replacement(state):
 def can_reroll(state, rerolls_done):
     if rerolls_done >= PARAMS["max_rerolls"]:
         return False
-    if is_full(state["jokers"]):
-        return False
     cost = state["round"]["reroll_cost"]
-    return state["money"] - cost >= PARAMS["reroll_reserve"]
+    if not shop_affordable(state["money"], cost):
+        return False
+    if cost * PARAMS["shop_cost_weight"] > PARAMS["reroll_expected_value"]:
+        return False
+    replacement = joker_replacement(state)
+    if replacement is not None:
+        weakest, index = replacement
+        old = state["jokers"]["cards"][weakest]
+        card = state["shop"]["cards"][index]
+        price = card["cost"]["buy"] - old.get("cost", {}).get("sell", 0)
+        value = PARAMS["shop_joker_value"] + joker_score(card) - joker_score(old)
+        if shop_net_value(value, price) >= PARAMS["reroll_keep_value"]:
+            return False
+    for card in state["shop"]["cards"]:
+        price = card["cost"]["buy"]
+        value = shop_card_value(card, state)
+        if (
+            value is not None
+            and shop_affordable(state["money"], price)
+            and shop_net_value(value, price) >= PARAMS["reroll_keep_value"]
+        ):
+            return False
+    return True
+
+
+def shop_consumable_sale(state):
+    index = sellable_consumable(state)
+    if index is None or not PARAMS["buy_planets"]:
+        return None
+    card = state["consumables"]["cards"][index]
+    sale_value = card.get("cost", {}).get("sell", 0)
+    candidates = []
+    for offer_index, offer in enumerate(state["shop"]["cards"]):
+        if (
+            offer.get("set") != "PLANET"
+            or offer.get("key") is None
+            or card_modifier(offer, "edition") == "NEGATIVE"
+            or len(matching_shop_offers(state["shop"]["cards"], offer)) != 1
+        ):
+            continue
+        price = offer["cost"]["buy"]
+        if (
+            shop_affordable(state["money"] + sale_value, price)
+            and shop_net_value(PARAMS["shop_planet_value"], price - sale_value)
+            >= PARAMS["shop_min_value"]
+        ):
+            candidates.append((price, offer_index))
+    return (index, min(candidates)[1]) if candidates else None
+
+
+def buy_unique_shop_offer(state, offer, description):
+    matches = matching_shop_offers(state["shop"]["cards"], offer)
+    if not matches:
+        raise RuntimeError(f"{description} disappeared after sale")
+    if len(matches) != 1:
+        raise RuntimeError(f"{description} became ambiguous after sale")
+    if not shop_affordable(state["money"], offer["cost"]["buy"]):
+        raise RuntimeError(f"{description} became unaffordable after sale")
+    return rpc("buy", {"card": matches[0]})
 
 
 def shop(state):
@@ -1402,40 +1589,28 @@ def shop(state):
     while actions < SHOP_ACTION_LIMIT:
         previous = copy.deepcopy(state)
         options = shop_options(state)
-        voucher = affordable_voucher(state)
-        replacement = joker_replacement(state)
-        consumable_to_sell = sellable_consumable(state)
-        if voucher is not None:
-            state = rpc("buy", {"voucher": voucher})
-            actions += 1
-        elif consumable_to_sell is not None:
-            state = rpc("sell", {"consumable": consumable_to_sell})
-            actions += 1
-        elif replacement is not None:
-            weakest_index, replacement_index = replacement
-            replacement_card = state["shop"]["cards"][replacement_index]
-            replacement_key = replacement_card.get("key")
-            replacement_price = replacement_card["cost"]["buy"]
+        if options and options[0][0] in {4, 5} and actions + 2 > SHOP_ACTION_LIMIT:
+            raise RuntimeError("Shop loop cannot complete replacement within action limit")
+        if options and options[0][0] == 4:
+            weakest_index, replacement_index = joker_replacement(state)
+            replacement_card = copy.deepcopy(state["shop"]["cards"][replacement_index])
             state = rpc("sell", {"joker": weakest_index})
-            current_replacement = next(
-                (
-                    index
-                    for index, card in enumerate(state["shop"]["cards"])
-                    if replacement_key is not None
-                    and card.get("key") == replacement_key
-                    and card["set"] == "JOKER"
-                    and card["cost"]["buy"] == replacement_price
-                    and card["cost"]["buy"] <= state["money"]
-                ),
-                None,
-            )
-            if current_replacement is not None:
-                state = rpc("buy", {"card": current_replacement})
+            actions += 1
+            state = buy_unique_shop_offer(state, replacement_card, "Joker replacement")
+            actions += 1
+        elif options and options[0][0] == 5:
+            held_index, offer_index = shop_consumable_sale(state)
+            offer = copy.deepcopy(state["shop"]["cards"][offer_index])
+            state = rpc("sell", {"consumable": held_index})
+            actions += 1
+            state = buy_unique_shop_offer(state, offer, "Planet offer")
             actions += 1
         elif options:
             kind, _price, index = options[0]
             if kind == 2:
                 state = rpc("buy", {"pack": index})
+            elif kind == 3:
+                state = rpc("buy", {"voucher": index})
             else:
                 state = rpc("buy", {"card": index})
             if state.get("state") == "SMODS_BOOSTER_OPENED":
@@ -1449,7 +1624,9 @@ def shop(state):
             break
         if state == previous:
             raise RuntimeError("Shop action made no progress")
-    if actions >= SHOP_ACTION_LIMIT:
+    if actions >= SHOP_ACTION_LIMIT and (
+        shop_options(state) or can_reroll(state, rerolls_done)
+    ):
         raise RuntimeError(f"Shop loop reached {actions} actions without completing")
     return rpc("next_round")
 
@@ -1508,15 +1685,16 @@ def pack_action(state):
     hand = state.get("hand", {}).get("cards", [])
     for index, card in enumerate(cards):
         card_set = card.get("set")
-        if card_set == "JOKER":
+        if card_set in {"JOKER", "PLANET"}:
             is_negative = any(
                 modifier.get("edition") == "NEGATIVE"
                 for modifier in card_field_maps(card, "modifier")
             )
-            if area_has_room(state.get("jokers")) or is_negative:
+            area = "jokers" if card_set == "JOKER" else "consumables"
+            if area_has_room(state.get(area)) or is_negative:
                 return rpc("pack", {"card": index})
             continue
-        if card_set in {"DEFAULT", "ENHANCED", "PLANET"}:
+        if card_set in {"DEFAULT", "ENHANCED"}:
             return rpc("pack", {"card": index})
         if card_set in {"TAROT", "SPECTRAL"}:
             if not consumable_is_usable(card, state):
@@ -1758,7 +1936,9 @@ def load_best():
     with open(BEST_FILE) as file:
         data = json.load(file)
     params = copy.deepcopy(PARAMS)
-    params.update(data["params"])
+    params.update(
+        {name: value for name, value in data["params"].items() if name in params}
+    )
     if set(data["params"]) != set(PARAMS) or data.get("code_version") != CODE_VERSION:
         return params, None
     return params, data["score"]

@@ -12,6 +12,10 @@ Python bot that plays Balatro by itself and improves over many runs. Phase 1: si
 - Never guess BalatroBot API field names or method parameters. If unsure, check the local API reference, then the official docs if needed.
 - Do not fetch pages from balatrogame.fandom.com; use other sources instead.
 
+## Agent delegation
+- Do not use dynamic workflows or workflow runners. Dynamic workflows are not available in this environment.
+- Delegate to custom agents only through the agent task/delegation mechanism and invoke their tools directly when needed.
+
 ## Project layout
 - Single script: src/balatrobot/bot.py. Small functions, no classes.
 - Run: start the game with `uvx balatrobot serve --fast`, then in a second terminal `uv run src\balatrobot\bot.py`.

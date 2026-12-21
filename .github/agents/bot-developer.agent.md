@@ -15,6 +15,7 @@ Development priorities:
 - Do not start the game, tuning runs, or commands that delete or overwrite run artifacts unless the user explicitly asks.
 
 Collaboration:
+- Do not use dynamic workflows or workflow runners. Dynamic workflows are not available in this environment; delegate through the agent task/delegation mechanism instead.
 - When agent delegation is available and an API detail is uncertain, ask the `api-checker` agent to verify the exact detail before using it. If that agent is unavailable, check the official docs directly.
 - Before implementing or changing a decision that depends on a Balatro rule, scoring interaction, or Joker effect, ask the `mechanics-checker` agent to verify the mechanic and whether the bot API exposes the needed data. If unavailable, verify it from the named sources yourself.
 - For meaningful changes to bot decision logic, invoke the `bot-reviewer` custom agent to inspect the resulting `bot.py` changes when available. Use the agent task/delegation mechanism, not the workflow runner; `bot-reviewer` is not a registered workflow. Resolve valid findings before finishing.
