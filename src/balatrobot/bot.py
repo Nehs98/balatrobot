@@ -17,9 +17,10 @@ from pathlib import Path
 import requests
 
 URL = "http://127.0.0.1:12346"
+RPC_TIMEOUT_SECONDS = 120
 BASE_DIR = Path(__file__).resolve().parent
 LOG_FILE = BASE_DIR / "results.csv"
-LOG_HEADER = ["time", "seed", "ante", "round", "won", "params"]
+LOG_HEADER = ["time", "seed", "ante", "round", "won", "params", "actions", "joker_field_shapes"]
 BEST_FILE = BASE_DIR / "best_params.json"
 SEEDS_FILE = BASE_DIR / "seeds.json"
 SEED_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789"
@@ -33,6 +34,8 @@ PARAMS = {
     "keep_high_cards": 3,
     "flush_draw_size": 4,
     "straight_draw_size": 4,
+    "joker_hand_focus": True,
+    "joker_suit_draw_size": 3,
     "max_joker_price": 6,
     "joker_effect_bonus": 2,
     "joker_edition_bonus": 2,
@@ -49,6 +52,7 @@ TWEAKS = {
     "keep_high_cards": (1, 5, 1),
     "flush_draw_size": (4, 5, 1),
     "straight_draw_size": (4, 5, 1),
+    "joker_suit_draw_size": (2, 5, 1),
     "max_joker_price": (3, 12, 1),
     "joker_effect_bonus": (0, 6, 1),
     "joker_edition_bonus": (0, 6, 1),
@@ -58,6 +62,9 @@ TWEAKS = {
     "sell_price_margin": (0, 6, 1),
 }
 
+ACTION_COUNTS = Counter()
+JOKER_FIELD_SHAPES = set()
+
 
 def rpc(method, params=None):
     response = requests.post(URL, json={
@@ -65,11 +72,36 @@ def rpc(method, params=None):
         "method": method,
         "params": params or {},
         "id": 1,
-    })
+    }, timeout=RPC_TIMEOUT_SECONDS)
     data = response.json()
     if "error" in data:
         raise Exception(data["error"]["message"])
+    ACTION_COUNTS[method] += 1
+    if method == "buy" and params:
+        for key in ("card", "voucher", "pack"):
+            if key in params:
+                ACTION_COUNTS[f"buy_{key}"] += 1
+                break
     return data["result"]
+
+
+def observe_joker_field_shapes(state):
+    for area_name in ("jokers", "shop"):
+        cards = state.get(area_name, {}).get("cards", [])
+        for card in cards:
+            if card.get("set") != "JOKER":
+                continue
+            for field in ("value", "modifier", "state", "cost"):
+                JOKER_FIELD_SHAPES.add(f"{area_name}.{field}:{type(card.get(field)).__name__}")
+
+
+def card_field_maps(card, field):
+    value = card.get(field)
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, list):
+        return [item for item in value if isinstance(item, dict)]
+    return []
 
 
 def rank_value(rank):
@@ -198,6 +230,31 @@ HAND_FINDERS = [
     ("high card", find_high_card, False),
 ]
 
+HAND_JOKER_TARGETS = {
+    "j_jolly": "pair",
+    "j_zany": "three of a kind",
+    "j_mad": "two pair",
+    "j_crazy": "straight",
+    "j_droll": "flush",
+    "j_seance": "straight flush",
+}
+
+SUIT_JOKERS = {
+    "j_greedy_joker": "D",
+    "j_rough_gem": "D",
+    "j_lusty_joker": "H",
+    "j_bloodstone": "H",
+    "j_wrathful_joker": "S",
+    "j_arrowhead": "S",
+    "j_gluttenous_joker": "C",
+    "j_onyx_agate": "C",
+}
+
+TARGET_HAND_FINDERS = {
+    name: finder for name, finder, _ in HAND_FINDERS
+    if name in {"straight flush", "flush", "straight", "three of a kind", "two pair", "pair"}
+}
+
 
 def best_hand(hand):
     for name, finder, is_made in HAND_FINDERS:
@@ -227,6 +284,107 @@ def straight_draw(hand, size):
     return None
 
 
+def best_straight_draw(hand):
+    ranks = card_ranks(hand)
+    first_index = {}
+    for i, rank in enumerate(ranks):
+        first_index.setdefault(rank_value(rank), i)
+    best = []
+    for window in straight_windows():
+        found = [first_index[value] for value in window if value in first_index]
+        if len(found) > len(best):
+            best = found
+    return best
+
+
+def best_suit_draw(hand):
+    suits = card_suits(hand)
+    if not suits:
+        return []
+    counts = Counter(suits)
+    suit = max(counts, key=lambda value: (counts[value], max(rank_value(card["value"]["rank"]) for card in hand if card["value"]["suit"] == value)))
+    return indices_of(suits, suit)
+
+
+def straight_flush_draw(hand):
+    best = []
+    suits = card_suits(hand)
+    ranks = card_ranks(hand)
+    for suit in dict.fromkeys(suits):
+        suited_indices = indices_of(suits, suit)
+        first_index = {}
+        for i in suited_indices:
+            first_index.setdefault(rank_value(ranks[i]), i)
+        for window in straight_windows():
+            found = [first_index[value] for value in window if value in first_index]
+            if len(found) > len(best):
+                best = found
+    return best
+
+
+def joker_hand_target(hand, state):
+    if not PARAMS["joker_hand_focus"]:
+        return None
+    cards = state.get("jokers", {}).get("cards", [])
+    best_target = None
+    best_support = 0
+    for card in cards:
+        key = card.get("key")
+        if key in HAND_JOKER_TARGETS:
+            target = ("hand", HAND_JOKER_TARGETS[key])
+            support = len(joker_target_keep(hand, target))
+        elif key in SUIT_JOKERS:
+            target = ("suit", SUIT_JOKERS[key])
+            support = len(indices_of(card_suits(hand), target[1]))
+            if support < PARAMS["joker_suit_draw_size"]:
+                continue
+        else:
+            continue
+        if support > best_support:
+            best_target = target
+            best_support = support
+    return best_target
+
+
+def joker_target_keep(hand, target):
+    kind, value = target
+    if kind == "suit":
+        return set(indices_of(card_suits(hand), value))
+    made_hand = TARGET_HAND_FINDERS[value](hand)
+    if made_hand:
+        return set(made_hand)
+    ranks, groups = rank_groups(hand)
+    if value == "pair":
+        return set(find_high_card(hand))
+    if value == "two pair":
+        pairs = [rank for rank, count in groups if count >= 2]
+        keep = set()
+        for rank in pairs[:2]:
+            keep.update(indices_of(ranks, rank))
+        if len(pairs) == 1:
+            extras = [i for i in sorted_by_rank(hand, range(len(hand))) if i not in keep]
+            keep.update(extras[:1])
+        elif not pairs:
+            keep.update(sorted_by_rank(hand, range(len(hand)))[:2])
+        return keep
+    if value == "three of a kind":
+        if groups and groups[0][1] == 2:
+            keep = set(indices_of(ranks, groups[0][0]))
+            extras = [i for i in sorted_by_rank(hand, range(len(hand))) if i not in keep]
+            keep.update(extras[:1])
+            return keep
+        if groups and groups[0][1] >= 2:
+            return set(indices_of(ranks, groups[0][0])[:3])
+        return set(sorted_by_rank(hand, range(len(hand)))[:2])
+    if value == "straight":
+        return set(best_straight_draw(hand))
+    if value == "flush":
+        return set(best_suit_draw(hand))
+    if value == "straight flush":
+        return set(straight_flush_draw(hand))
+    return set()
+
+
 def cards_to_keep(hand, play):
     if not hand:
         return set()
@@ -253,9 +411,23 @@ def decide(hand, state):
     if not hand:
         return [], []
     name, play, is_made = best_hand(hand)
+    discards_left = state.get("round", {}).get("discards_left", 1)
+    target = joker_hand_target(hand, state)
+    if target and discards_left > 0:
+        kind, value = target
+        if kind == "hand":
+            target_play = TARGET_HAND_FINDERS[value](hand)
+            if target_play:
+                return target_play, []
+        keep = joker_target_keep(hand, target)
+        if kind == "suit" and is_made and any(i in keep for i in play):
+            return play, []
+        junk = [i for i in range(len(hand)) if i not in keep][:HAND_SIZE]
+        if junk:
+            return [], junk
     if is_made:
         return play, []
-    if state.get("round", {}).get("discards_left", 1) <= 0:
+    if discards_left <= 0:
         return pad_with_junk(hand, play), []
     keep = cards_to_keep(hand, play)
     junk = [i for i in range(len(hand)) if i not in keep][:HAND_SIZE]
@@ -319,10 +491,7 @@ def weakest_joker(state):
     jokers = state["jokers"]["cards"]
     sellable = [
         i for i, card in enumerate(jokers)
-        if not (
-            isinstance(card.get("modifier"), dict)
-            and card["modifier"].get("eternal")
-        )
+        if not any(modifier.get("eternal") for modifier in card_field_maps(card, "modifier"))
     ]
     if not sellable:
         return None
@@ -332,17 +501,14 @@ def weakest_joker(state):
 def joker_score(card):
     cost = card.get("cost")
     score = cost.get("sell", 0) if isinstance(cost, dict) else 0
-    value = card.get("value")
-    if isinstance(value, dict) and value.get("effect"):
+    if any(value.get("effect") for value in card_field_maps(card, "value")):
         score += PARAMS["joker_effect_bonus"]
-    modifier = card.get("modifier")
-    if isinstance(modifier, dict):
-        if modifier.get("edition"):
-            score += PARAMS["joker_edition_bonus"]
-        if modifier.get("rental"):
-            score -= PARAMS["joker_debuff_penalty"]
-    state = card.get("state")
-    if isinstance(state, dict) and state.get("debuff"):
+    modifiers = card_field_maps(card, "modifier")
+    if any(modifier.get("edition") for modifier in modifiers):
+        score += PARAMS["joker_edition_bonus"]
+    if any(modifier.get("rental") for modifier in modifiers):
+        score -= PARAMS["joker_debuff_penalty"]
+    if any(state.get("debuff") for state in card_field_maps(card, "state")):
         score -= PARAMS["joker_debuff_penalty"]
     return score
 
@@ -435,6 +601,7 @@ def play_hand(state):
 
 
 def step(state):
+    observe_joker_field_shapes(state)
     match state["state"]:
         case "BLIND_SELECT":
             return rpc("select")
@@ -479,6 +646,8 @@ def reset_results():
 
 
 def play_game(seed):
+    ACTION_COUNTS.clear()
+    JOKER_FIELD_SHAPES.clear()
     rpc("menu")
     state = rpc("start", {"deck": "RED", "stake": "WHITE", "seed": seed})
     print(f"Started game with seed: {state['seed']}")
@@ -501,6 +670,8 @@ def log_result(state, params):
             overall_round_score(state),
             state.get("won", False),
             json.dumps(params),
+            json.dumps(dict(ACTION_COUNTS), sort_keys=True),
+            json.dumps(sorted(JOKER_FIELD_SHAPES)),
         ])
 
 

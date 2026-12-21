@@ -21,6 +21,7 @@ Python bot that plays Balatro by itself and improves over many runs. Phase 1: si
 - Discards while the hand is weak, keeps pairs and flush or straight draws.
 - Shop: buys cheap jokers, buys and uses planets, buys vouchers, sells the weakest joker when full, rerolls with a money reserve.
 - Tuning: every candidate plays the same fixed 20 seeds from seeds.json, score is the average round reached, one param is tweaked per round, the best is kept.
+- results.csv also records per-game RPC action counts and observed Joker field shapes.
 - results.csv is deleted at the start of each run. best_params.json is preserved as the tuning baseline; manually archive or remove it when starting from scratch after a bot implementation change.
 
 ## API facts already used (JSON-RPC 2.0 at http://127.0.0.1:12346)
