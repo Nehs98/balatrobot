@@ -12,25 +12,31 @@ import os
 import random
 import time
 from collections import Counter
+from pathlib import Path
 
 import requests
 
 URL = "http://127.0.0.1:12346"
-LOG_FILE = "results.csv"
+BASE_DIR = Path(__file__).resolve().parent
+LOG_FILE = BASE_DIR / "results.csv"
 LOG_HEADER = ["time", "seed", "ante", "round", "won", "params"]
-BEST_FILE = "best_params.json"
-SEEDS_FILE = "seeds.json"
+BEST_FILE = BASE_DIR / "best_params.json"
+SEEDS_FILE = BASE_DIR / "seeds.json"
 SEED_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789"
 RANKS = "23456789TJQKA"
 HAND_SIZE = 5
 GAMES_PER_TEST = 20
 ROUNDS_OF_TUNING = 15
+TUNING_RANDOM_SEED = 0
 
 PARAMS = {
     "keep_high_cards": 3,
     "flush_draw_size": 4,
     "straight_draw_size": 4,
     "max_joker_price": 6,
+    "joker_effect_bonus": 2,
+    "joker_edition_bonus": 2,
+    "joker_debuff_penalty": 8,
     "buy_planets": True,
     "reroll_reserve": 10,
     "max_rerolls": 2,
@@ -44,6 +50,9 @@ TWEAKS = {
     "flush_draw_size": (4, 5, 1),
     "straight_draw_size": (4, 5, 1),
     "max_joker_price": (3, 12, 1),
+    "joker_effect_bonus": (0, 6, 1),
+    "joker_edition_bonus": (0, 6, 1),
+    "joker_debuff_penalty": (0, 12, 2),
     "reroll_reserve": (0, 25, 5),
     "max_rerolls": (0, 5, 1),
     "sell_price_margin": (0, 6, 1),
@@ -126,6 +135,8 @@ def find_straight(hand):
 
 def rank_groups(hand):
     ranks = card_ranks(hand)
+    if not ranks:
+        return [], []
     groups = sorted(
         Counter(ranks).items(),
         key=lambda item: (item[1], rank_value(item[0])),
@@ -136,40 +147,42 @@ def rank_groups(hand):
 
 def find_four_of_a_kind(hand):
     ranks, groups = rank_groups(hand)
-    if groups[0][1] >= 4:
+    if groups and groups[0][1] >= 4:
         return indices_of(ranks, groups[0][0])[:4]
     return None
 
 
 def find_full_house(hand):
     ranks, groups = rank_groups(hand)
-    if groups[0][1] >= 3 and len(groups) > 1 and groups[1][1] >= 2:
+    if groups and groups[0][1] >= 3 and len(groups) > 1 and groups[1][1] >= 2:
         return indices_of(ranks, groups[0][0])[:3] + indices_of(ranks, groups[1][0])[:2]
     return None
 
 
 def find_three_of_a_kind(hand):
     ranks, groups = rank_groups(hand)
-    if groups[0][1] >= 3:
+    if groups and groups[0][1] >= 3:
         return indices_of(ranks, groups[0][0])[:3]
     return None
 
 
 def find_two_pair(hand):
     ranks, groups = rank_groups(hand)
-    if groups[0][1] >= 2 and len(groups) > 1 and groups[1][1] >= 2:
+    if groups and groups[0][1] >= 2 and len(groups) > 1 and groups[1][1] >= 2:
         return indices_of(ranks, groups[0][0])[:2] + indices_of(ranks, groups[1][0])[:2]
     return None
 
 
 def find_pair(hand):
     ranks, groups = rank_groups(hand)
-    if groups[0][1] >= 2:
+    if groups and groups[0][1] >= 2:
         return indices_of(ranks, groups[0][0])[:2]
     return None
 
 
 def find_high_card(hand):
+    if not hand:
+        return []
     return sorted_by_rank(hand, range(len(hand)))[:1]
 
 
@@ -215,7 +228,12 @@ def straight_draw(hand, size):
 
 
 def cards_to_keep(hand, play):
-    best_count = rank_groups(hand)[1][0][1]
+    if not hand:
+        return set()
+    ranks, groups = rank_groups(hand)
+    if not groups:
+        return set(sorted(range(len(hand)), key=lambda i: rank_value(ranks[i]), reverse=True)[:PARAMS["keep_high_cards"]])
+    best_count = groups[0][1]
     if best_count >= 2:
         return set(play)
     draw = suit_draw(hand, PARAMS["flush_draw_size"]) or straight_draw(hand, PARAMS["straight_draw_size"])
@@ -232,6 +250,8 @@ def pad_with_junk(hand, play):
 
 
 def decide(hand, state):
+    if not hand:
+        return [], []
     name, play, is_made = best_hand(hand)
     if is_made:
         return play, []
@@ -243,14 +263,26 @@ def decide(hand, state):
 
 
 def planet_indices(state):
-    held = state["consumables"]["cards"]
-    return [i for i, card in enumerate(held) if card["set"] == "PLANET"]
+    held = state.get("consumables", {}).get("cards", [])
+    return [i for i, card in enumerate(held) if card.get("set") == "PLANET"]
 
 
 def use_held_planets(state):
     planets = planet_indices(state)
     while planets:
-        state = rpc("use", {"consumable": planets[0]})
+        held = state.get("consumables", {}).get("cards", [])
+        index = planets[0]
+        if index >= len(held):
+            break
+        consumed = copy.deepcopy(held[index])
+        state = rpc("use", {"consumable": index})
+        remaining = state.get("consumables", {}).get("cards", [])
+        consumed_count = sum(card == consumed for card in held)
+        remaining_count = sum(card == consumed for card in remaining)
+        planet_count = len(planet_indices(state))
+        consumed_verified = remaining_count < consumed_count or planet_count < len(planets)
+        if not consumed_verified:
+            break
         planets = planet_indices(state)
     return state
 
@@ -285,26 +317,62 @@ def affordable_voucher(state):
 
 def weakest_joker(state):
     jokers = state["jokers"]["cards"]
-    return min(range(len(jokers)), key=lambda i: jokers[i]["cost"]["sell"])
+    sellable = [
+        i for i, card in enumerate(jokers)
+        if not (
+            isinstance(card.get("modifier"), dict)
+            and card["modifier"].get("eternal")
+        )
+    ]
+    if not sellable:
+        return None
+    return min(sellable, key=lambda i: joker_score(jokers[i]))
 
 
-def better_shop_joker(state, weakest_sell_value):
-    for card in state["shop"]["cards"]:
+def joker_score(card):
+    cost = card.get("cost")
+    score = cost.get("sell", 0) if isinstance(cost, dict) else 0
+    value = card.get("value")
+    if isinstance(value, dict) and value.get("effect"):
+        score += PARAMS["joker_effect_bonus"]
+    modifier = card.get("modifier")
+    if isinstance(modifier, dict):
+        if modifier.get("edition"):
+            score += PARAMS["joker_edition_bonus"]
+        if modifier.get("rental"):
+            score -= PARAMS["joker_debuff_penalty"]
+    state = card.get("state")
+    if isinstance(state, dict) and state.get("debuff"):
+        score -= PARAMS["joker_debuff_penalty"]
+    return score
+
+
+def better_shop_joker(state, weakest_card):
+    cost = weakest_card.get("cost")
+    weakest_sell_value = cost.get("sell", 0) if isinstance(cost, dict) else 0
+    candidates = []
+    for card_index, card in enumerate(state["shop"]["cards"]):
         price = card["cost"]["buy"]
         if card["set"] != "JOKER" or price > PARAMS["max_joker_price"]:
             continue
         if price > state["money"] + weakest_sell_value:
             continue
         if price >= weakest_sell_value + PARAMS["sell_price_margin"]:
-            return True
-    return False
+            candidates.append((price, card_index))
+    return min(candidates)[1] if candidates else None
 
 
-def should_sell_weakest(state):
+def joker_replacement(state):
     if not PARAMS["sell_weak_jokers"] or not is_full(state["jokers"]):
-        return False
-    weakest = state["jokers"]["cards"][weakest_joker(state)]
-    return better_shop_joker(state, weakest["cost"]["sell"])
+        return None
+    weakest_index = weakest_joker(state)
+    if weakest_index is None:
+        return None
+    weakest = state["jokers"]["cards"][weakest_index]
+    replacement_index = better_shop_joker(state, weakest)
+    if replacement_index is None:
+        return None
+    return weakest_index, replacement_index
 
 
 def can_reroll(state, rerolls_done):
@@ -322,10 +390,29 @@ def shop(state):
     while True:
         options = shop_options(state)
         voucher = affordable_voucher(state)
+        replacement = joker_replacement(state)
         if voucher is not None:
             state = rpc("buy", {"voucher": voucher})
-        elif should_sell_weakest(state):
-            state = rpc("sell", {"joker": weakest_joker(state)})
+        elif replacement is not None:
+            weakest_index, replacement_index = replacement
+            replacement_card = state["shop"]["cards"][replacement_index]
+            replacement_key = replacement_card.get("key")
+            replacement_price = replacement_card["cost"]["buy"]
+            state = rpc("sell", {"joker": weakest_index})
+            current_replacement = next(
+                (
+                    index for index, card in enumerate(state["shop"]["cards"])
+                    if replacement_key is not None
+                    and card.get("key") == replacement_key
+                    and card["set"] == "JOKER"
+                    and card["cost"]["buy"] == replacement_price
+                    and card["cost"]["buy"] <= state["money"]
+                ),
+                None,
+            )
+            if current_replacement is not None:
+                state = rpc("buy", {"card": current_replacement})
+            state = use_held_planets(state)
         elif options:
             state = rpc("buy", {"card": options[0][2]})
             state = use_held_planets(state)
@@ -338,7 +425,9 @@ def shop(state):
 
 
 def play_hand(state):
-    hand = state["hand"]["cards"]
+    hand = state.get("hand", {}).get("cards", [])
+    if not hand:
+        return rpc("gamestate")
     play, discard = decide(hand, state)
     if discard:
         return rpc("discard", {"cards": discard})
@@ -360,10 +449,14 @@ def step(state):
 
 
 def report(state):
-    if state["won"]:
-        print(f"Victory! Final ante: {state['ante_num']}")
+    if state.get("won"):
+        print(f"Victory! Final ante: {state.get('ante_num', 0)}")
     else:
-        print(f"Game over at ante {state['ante_num']}, round {state['round_num']}")
+        print(f"Game over at ante {state.get('ante_num', 0)}, round {overall_round_score(state)}")
+
+
+def overall_round_score(state):
+    return state.get("round_num", 0)
 
 
 def random_seed():
@@ -380,10 +473,9 @@ def load_seeds():
     return seeds
 
 
-def reset_files():
-    for path in (BEST_FILE, LOG_FILE):
-        if os.path.exists(path):
-            os.remove(path)
+def reset_results():
+    if os.path.exists(LOG_FILE):
+        os.remove(LOG_FILE)
 
 
 def play_game(seed):
@@ -405,9 +497,9 @@ def log_result(state, params):
         writer.writerow([
             int(time.time()),
             state.get("seed"),
-            state["ante_num"],
-            state["round_num"],
-            state["won"],
+            state.get("ante_num", 0),
+            overall_round_score(state),
+            state.get("won", False),
             json.dumps(params),
         ])
 
@@ -418,7 +510,7 @@ def average_score(params, seeds):
     for seed in seeds:
         final = play_game(seed)
         log_result(final, params)
-        rounds.append(final["round_num"])
+        rounds.append(overall_round_score(final))
     return sum(rounds) / len(rounds)
 
 
@@ -441,11 +533,16 @@ def load_best():
         return copy.deepcopy(PARAMS), None
     with open(BEST_FILE) as file:
         data = json.load(file)
-    return data["params"], data["score"]
+    params = copy.deepcopy(PARAMS)
+    params.update(data["params"])
+    if set(params) != set(PARAMS) or set(data["params"]) != set(PARAMS):
+        return params, None
+    return params, data["score"]
 
 
 def main():
-    reset_files()
+    random.seed(TUNING_RANDOM_SEED)
+    reset_results()
     seeds = load_seeds()
     best_params, best_score = load_best()
     if best_score is None:
