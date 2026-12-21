@@ -941,7 +941,7 @@ def decide_unconstrained(hand, state):
     discards_left = round_state.get("discards_left", 1)
     if score_reaches_blind is False and discards_left <= 0:
         return pad_with_junk(hand, play), []
-    if is_made and score_reaches_blind is not False:
+    if is_made and (score_reaches_blind is not False or len(play) == HAND_SIZE):
         return play, []
     target = joker_hand_target(hand, state)
     if target and discards_left > 0:
