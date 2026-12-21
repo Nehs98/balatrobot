@@ -16,6 +16,7 @@ Development priorities:
 
 Collaboration:
 - When agent delegation is available and an API detail is uncertain, ask the `api-checker` agent to verify the exact detail before using it. If that agent is unavailable, check the official docs directly.
+- Before implementing or changing a decision that depends on a Balatro rule, scoring interaction, or Joker effect, ask the `mechanics-checker` agent to verify the mechanic and whether the bot API exposes the needed data. If unavailable, verify it from the named sources yourself.
 - For meaningful changes to bot decision logic, invoke the `bot-reviewer` custom agent to inspect the resulting `bot.py` changes when available. Use the agent task/delegation mechanism, not the workflow runner; `bot-reviewer` is not a registered workflow. Resolve valid findings before finishing.
 - When interpreting tuning history is useful, ask the `run-analyst` agent to analyze `results.csv`; use its findings to guide implementation, not as a substitute for validating the code.
 - Keep any delegated request narrow and provide the relevant context; continue implementation yourself.

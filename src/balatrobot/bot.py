@@ -7,6 +7,7 @@
 
 import copy
 import csv
+import hashlib
 import json
 import os
 import random
@@ -31,6 +32,9 @@ HAND_SIZE = 5
 GAMES_PER_TEST = 20
 ROUNDS_OF_TUNING = 15
 TUNING_RANDOM_SEED = 0
+CRASH_FILE = BASE_DIR / "crashes.jsonl"
+MAX_STEPS_PER_GAME = 2000
+CODE_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 PARAMS = {
     "keep_high_cards": 3,
@@ -42,6 +46,8 @@ PARAMS = {
     "joker_effect_bonus": 2,
     "joker_edition_bonus": 2,
     "joker_debuff_penalty": 8,
+    "joker_synergy_bonus": 3,
+    "swap_score_margin": 2,
     "buy_planets": True,
     "reroll_reserve": 10,
     "max_rerolls": 2,
@@ -52,8 +58,8 @@ PARAMS = {
 
 TWEAKS = {
     "keep_high_cards": (1, 5, 1),
-    "flush_draw_size": (4, 5, 1),
-    "straight_draw_size": (4, 5, 1),
+    "flush_draw_size": (3, 4, 1),
+    "straight_draw_size": (3, 4, 1),
     "joker_suit_draw_size": (2, 5, 1),
     "max_joker_price": (3, 12, 1),
     "joker_effect_bonus": (0, 6, 1),
@@ -62,6 +68,8 @@ TWEAKS = {
     "reroll_reserve": (0, 25, 5),
     "max_rerolls": (0, 5, 1),
     "sell_price_margin": (0, 6, 1),
+    "joker_synergy_bonus": (0, 8, 1),
+    "swap_score_margin": (1, 6, 1),
 }
 
 ACTION_COUNTS = Counter()
@@ -411,22 +419,18 @@ def decide(hand, state):
     if not hand:
         return [], []
     name, play, is_made = best_hand(hand)
+    if is_made:
+        return play, []
     discards_left = state.get("round", {}).get("discards_left", 1)
     target = joker_hand_target(hand, state)
     if target and discards_left > 0:
         kind, value = target
-        if kind == "hand":
-            target_play = TARGET_HAND_FINDERS[value](hand)
-            if target_play:
-                return target_play, []
-        keep = joker_target_keep(hand, target)
-        if kind == "suit" and is_made and any(i in keep for i in play):
+        if kind == "hand" and TARGET_HAND_FINDERS[value](hand):
             return play, []
+        keep = joker_target_keep(hand, target)
         junk = [i for i in range(len(hand)) if i not in keep][:HAND_SIZE]
         if junk:
             return [], junk
-    if is_made:
-        return play, []
     if discards_left <= 0:
         return pad_with_junk(hand, play), []
     keep = cards_to_keep(hand, play)
@@ -482,7 +486,8 @@ def affordable_voucher(state):
     if not PARAMS["buy_vouchers"]:
         return None
     for index, card in enumerate(state["vouchers"]["cards"]):
-        if card["cost"]["buy"] <= state["money"]:
+        available = max(0, state["money"] - PARAMS["reroll_reserve"])
+        if card["cost"]["buy"] <= available:
             return index
     return None
 
@@ -500,6 +505,8 @@ def weakest_joker(state):
 
 def joker_score(card):
     score = 0
+    if card.get("key") in HAND_JOKER_TARGETS or card.get("key") in SUIT_JOKERS:
+        score += PARAMS["joker_synergy_bonus"]
     if any(value.get("effect") for value in card_field_maps(card, "value")):
         score += PARAMS["joker_effect_bonus"]
     modifiers = card_field_maps(card, "modifier")
@@ -522,15 +529,14 @@ def better_shop_joker(state, weakest_card):
         if card["set"] != "JOKER" or price > PARAMS["max_joker_price"]:
             continue
         if (
-            price > state["money"] + weakest_sell_value
-            or price > weakest_sell_value + PARAMS["sell_price_margin"]
+                price > state["money"] + weakest_sell_value
+                or price > weakest_sell_value + PARAMS["sell_price_margin"]
         ):
             continue
         score = joker_score(card)
-        if score > weakest_score:
+        if score >= weakest_score + PARAMS["swap_score_margin"]:
             candidates.append((-score, price, card_index))
     return min(candidates)[2] if candidates else None
-
 
 def joker_replacement(state):
     if not PARAMS["sell_weak_jokers"] or not is_full(state["jokers"]):
@@ -651,14 +657,33 @@ def archive_results():
         LOG_FILE.replace(ARCHIVE_DIR / f"results_{timestamp}.csv")
 
 
+def log_crash(seed, state, error):
+    with open(CRASH_FILE, "a") as file:
+        file.write(json.dumps({
+            "time": int(time.time()),
+            "seed": seed,
+            "error": repr(error),
+            "params": PARAMS,
+            "state": state,
+        }) + "\n")
+
+
 def play_game(seed):
     ACTION_COUNTS.clear()
     JOKER_FIELD_SHAPES.clear()
     rpc("menu")
     state = rpc("start", {"deck": "RED", "stake": "WHITE", "seed": seed})
     print(f"Started game with seed: {state['seed']}")
-    while state["state"] != "GAME_OVER":
-        state = step(state)
+    steps = 0
+    try:
+        while state["state"] != "GAME_OVER":
+            if steps >= MAX_STEPS_PER_GAME:
+                raise RuntimeError(f"Stuck in state {state['state']}")
+            state = step(state)
+            steps += 1
+    except Exception as error:
+        log_crash(seed, state, error)
+        raise
     report(state)
     return state
 
@@ -693,16 +718,22 @@ def average_score(params, seeds):
 
 def tweak(params):
     new = copy.deepcopy(params)
-    name = random.choice(list(TWEAKS))
-    low, high, step_size = TWEAKS[name]
-    value = new[name] + random.choice([-step_size, step_size])
-    new[name] = min(high, max(low, value))
+    moves = [
+        (name, value)
+        for name, (low, high, step_size) in TWEAKS.items()
+        for value in (new[name] - step_size, new[name] + step_size)
+        if low <= value <= high
+    ]
+    if not moves:
+        raise ValueError("No valid parameter tweaks available")
+    name, value = random.choice(moves)
+    new[name] = value
     return new
 
 
 def save_best(params, score):
     with open(BEST_FILE, "w") as file:
-        json.dump({"params": params, "score": score}, file)
+        json.dump({"params": params, "score": score, "code_version": CODE_VERSION}, file)
 
 
 def load_best():
@@ -712,14 +743,15 @@ def load_best():
         data = json.load(file)
     params = copy.deepcopy(PARAMS)
     params.update(data["params"])
-    if set(params) != set(PARAMS) or set(data["params"]) != set(PARAMS):
+    if set(data["params"]) != set(PARAMS) or data.get("code_version") != CODE_VERSION:
         return params, None
     return params, data["score"]
 
 
 def main():
-    random.seed(TUNING_RANDOM_SEED)
     archive_results()
+    run_number = len(list(ARCHIVE_DIR.glob("results_*.csv")))
+    random.seed(f"{TUNING_RANDOM_SEED}-{run_number}")
     seeds = load_seeds()
     best_params, best_score = load_best()
     if best_score is None:
@@ -728,7 +760,11 @@ def main():
     print(f"Starting score: {best_score:.2f}")
     for round_number in range(ROUNDS_OF_TUNING):
         candidate = tweak(best_params)
-        score = average_score(candidate, seeds)
+        try:
+            score = average_score(candidate, seeds)
+        except Exception as error:
+            print(f"Round {round_number + 1}: skipped after error: {error}")
+            continue
         print(f"Round {round_number + 1}: {score:.2f} vs best {best_score:.2f}")
         if score > best_score:
             best_params, best_score = candidate, score

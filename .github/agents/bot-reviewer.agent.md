@@ -9,6 +9,7 @@ Check every change for:
 - Every numeric decision rule reads from PARAMS, and each numeric param has a matching entry in TWEAKS.
 - No code comments, small functions, no classes.
 - No guessed API fields or method parameters. Flag any name not already used in the file and say it must be verified in the API docs.
+- For changes that rely on a Balatro rule, scoring interaction, or Joker effect, ask the `mechanics-checker` agent to verify the mechanic and whether the API exposes the needed data. Report unverified or unsupported assumptions as problems.
 - Crashes: missing keys, empty lists, index errors, and old `best_params.json` files missing new params.
 - Infinite loops in the shop or hand logic.
 - Behaviour that stays deterministic for a given seed, so tuning comparisons stay fair.

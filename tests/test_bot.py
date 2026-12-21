@@ -1,3 +1,4 @@
+import json
 import re
 
 from balatrobot import bot
@@ -177,6 +178,59 @@ def test_joker_replacement_picks_best_upgrade_then_lowest_price():
     }
 
     assert bot.joker_replacement(state) == (0, 2)
+
+
+def test_voucher_purchase_preserves_the_configured_cash_reserve():
+    state = {
+        "money": 13,
+        "vouchers": {"cards": [{"cost": {"buy": 4}}]},
+    }
+
+    assert bot.affordable_voucher(state) is None
+
+    state["money"] = 14
+    assert bot.affordable_voucher(state) == 0
+
+    state["money"] = 0
+    state["vouchers"]["cards"][0]["cost"]["buy"] = 0
+    assert bot.affordable_voucher(state) == 0
+
+
+def test_tweak_at_boundaries_always_changes_one_parameter(monkeypatch):
+    params = dict(bot.PARAMS)
+    params["keep_high_cards"] = 1
+    monkeypatch.setattr(bot.random, "choice", lambda options: options[0])
+
+    candidate = bot.tweak(params)
+
+    assert candidate["keep_high_cards"] == 2
+    assert sum(candidate[name] != value for name, value in params.items()) == 1
+
+
+def test_draw_tweaks_at_four_move_down_instead_of_up(monkeypatch):
+    for name in ("flush_draw_size", "straight_draw_size"):
+        monkeypatch.setattr(
+            bot.random,
+            "choice",
+            lambda options, name=name: next(option for option in options if option[0] == name),
+        )
+
+        assert bot.tweak(dict(bot.PARAMS))[name] == 3
+
+
+def test_load_best_recalculates_score_for_old_parameter_schema(tmp_path, monkeypatch):
+    best_file = tmp_path / "best_params.json"
+    best_file.write_text(json.dumps({
+        "params": {"keep_high_cards": 3, "max_joker_price": 7},
+        "score": 9.75,
+    }))
+    monkeypatch.setattr(bot, "BEST_FILE", best_file)
+
+    params, score = bot.load_best()
+
+    assert params["max_joker_price"] == 7
+    assert params["joker_synergy_bonus"] == bot.PARAMS["joker_synergy_bonus"]
+    assert score is None
 
 
 def test_archive_results_moves_existing_log_with_timestamp(tmp_path, monkeypatch):
