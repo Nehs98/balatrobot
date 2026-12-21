@@ -465,6 +465,8 @@ def planet_indices(state):
 
 
 def use_held_planets(state):
+    if state.get("state") != "SELECTING_HAND":
+        return state
     planets = planet_indices(state)
     actions = 0
     while planets:
@@ -606,6 +608,8 @@ def consumable_is_usable(card, state):
 
 
 def use_consumable(state):
+    if state.get("state") != "SELECTING_HAND":
+        return state
     held = state.get("consumables", {}).get("cards", [])
     hand = state.get("hand", {}).get("cards", [])
     for index, card in enumerate(held):
@@ -756,8 +760,6 @@ def can_reroll(state, rerolls_done):
 
 
 def shop(state):
-    state = use_held_planets(state)
-    state = use_consumable(state)
     rerolls_done = 0
     actions = 0
     while actions < SHOP_ACTION_LIMIT:
@@ -791,7 +793,6 @@ def shop(state):
             )
             if current_replacement is not None:
                 state = rpc("buy", {"card": current_replacement})
-            state = use_held_planets(state)
             actions += 1
         elif options:
             kind, price, index = options[0]
@@ -801,8 +802,6 @@ def shop(state):
                 state = rpc("buy", {"card": index})
             if state.get("state") == "SMODS_BOOSTER_OPENED":
                 return state
-            state = use_held_planets(state)
-            state = use_consumable(state)
             actions += 1
         elif can_reroll(state, rerolls_done):
             state = rpc("reroll")
@@ -820,6 +819,7 @@ def shop(state):
 
 
 def play_hand(state):
+    state = use_held_planets(state)
     state = use_consumable(state)
     hand = state.get("hand", {}).get("cards", [])
     if not hand:
