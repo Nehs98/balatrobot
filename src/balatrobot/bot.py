@@ -69,6 +69,11 @@ PARAMS = {
     "buy_vouchers": True,
     "sell_weak_jokers": True,
     "sell_price_margin": 2,
+    "skip_blinds": False,
+    "buy_packs": True,
+    "max_pack_price": 6,
+    "sell_weak_consumables": True,
+    "rearrange_for_effects": False,
 }
 
 TWEAKS = {
@@ -85,6 +90,7 @@ TWEAKS = {
     "sell_price_margin": (0, 6, 1),
     "joker_synergy_bonus": (0, 8, 1),
     "swap_score_margin": (1, 6, 1),
+    "max_pack_price": (0, 12, 1),
 }
 
 ACTION_COUNTS = Counter()
@@ -484,6 +490,168 @@ def use_held_planets(state):
     return state
 
 
+CONSUMABLE_TARGET_COUNTS = {
+    "c_fool": 0,
+    "c_high_priestess": 0,
+    "c_emperor": 0,
+    "c_hermit": 0,
+    "c_wheel_of_fortune": 0,
+    "c_temperance": 0,
+    "c_judgement": 0,
+    "c_lovers": 1,
+    "c_chariot": 1,
+    "c_justice": 1,
+    "c_devil": 1,
+    "c_tower": 1,
+    "c_magician": 2,
+    "c_empress": 2,
+    "c_heirophant": 2,
+    "c_strength": 2,
+    "c_hanged_man": 2,
+    "c_death": 2,
+    "c_star": 3,
+    "c_moon": 3,
+    "c_sun": 3,
+    "c_world": 3,
+    "c_familiar": 0,
+    "c_grim": 0,
+    "c_incantation": 0,
+    "c_wraith": 0,
+    "c_sigil": 0,
+    "c_ouija": 0,
+    "c_ectoplasm": 0,
+    "c_immolate": 0,
+    "c_ankh": 0,
+    "c_hex": 0,
+    "c_soul": 0,
+    "c_black_hole": 0,
+    "c_talisman": 1,
+    "c_aura": 1,
+    "c_deja_vu": 1,
+    "c_trance": 1,
+    "c_medium": 1,
+    "c_cryptid": 1,
+}
+
+UP_TO_TARGET_KEYS = {
+    "c_strength",
+    "c_hanged_man",
+    "c_star",
+    "c_moon",
+    "c_sun",
+    "c_world",
+}
+
+def consumable_target_count(card):
+    key = card.get("key")
+    if card.get("set") == "PLANET":
+        return 0
+    if key not in CONSUMABLE_TARGET_COUNTS:
+        return None
+    return CONSUMABLE_TARGET_COUNTS[key]
+
+
+def consumable_targets(card, hand):
+    target_count = consumable_target_count(card)
+    if target_count is None:
+        return None
+    if target_count == 0:
+        return []
+    if card.get("key") in UP_TO_TARGET_KEYS:
+        if not hand:
+            return None
+        return list(range(min(target_count, len(hand))))
+    if len(hand) < target_count:
+        return None
+    return list(range(target_count))
+
+
+def area_has_room(area):
+    if not isinstance(area, dict):
+        return False
+    return area.get("count", len(area.get("cards", []))) < area.get("limit", 0)
+
+
+def has_joker_without_edition(state):
+    for joker in state.get("jokers", {}).get("cards", []):
+        modifiers = card_field_maps(joker, "modifier")
+        if not any(modifier.get("edition") for modifier in modifiers):
+            return True
+    return False
+
+
+def consumable_is_usable(card, state):
+    key = card.get("key")
+    jokers = state.get("jokers", {}).get("cards", [])
+    hand = state.get("hand", {}).get("cards", [])
+    if key in {"c_judgement", "c_wraith", "c_soul"}:
+        if not area_has_room(state.get("jokers")):
+            return False
+    if key == "c_ankh" and not jokers:
+        return False
+    if key == "c_hex" and (not jokers or not has_joker_without_edition(state)):
+        return False
+    if key == "c_wheel_of_fortune" and not has_joker_without_edition(state):
+        return False
+    if key == "c_ectoplasm" and not jokers:
+        return False
+    if key in {"c_familiar", "c_grim", "c_incantation", "c_sigil", "c_ouija"} and not hand:
+        return False
+    if key == "c_immolate" and len(hand) < 5:
+        return False
+    if key in {"c_fool", "c_high_priestess", "c_emperor"}:
+        if not area_has_room(state.get("consumables")):
+            return False
+    return True
+
+
+def use_consumable(state):
+    held = state.get("consumables", {}).get("cards", [])
+    hand = state.get("hand", {}).get("cards", [])
+    for index, card in enumerate(held):
+        if not consumable_is_usable(card, state):
+            continue
+        targets = consumable_targets(card, hand)
+        if targets is None:
+            continue
+        if targets:
+            return rpc("use", {"consumable": index, "cards": targets})
+        if card.get("set") in {"TAROT", "SPECTRAL"}:
+            return rpc("use", {"consumable": index})
+    return state
+
+
+def sellable_consumable(state):
+    consumables = state.get("consumables", {})
+    if not PARAMS["sell_weak_consumables"]:
+        return None
+    if consumables.get("count", len(consumables.get("cards", []))) < consumables.get("limit", 0):
+        return None
+    cards = consumables.get("cards", [])
+    for index, card in enumerate(cards):
+        if card.get("set") != "PLANET":
+            return index
+    return None
+
+
+def rearrange_hand(state, play):
+    if not PARAMS["rearrange_for_effects"]:
+        return None
+    hand = state.get("hand", {}).get("cards", [])
+    jokers = state.get("jokers", {}).get("cards", [])
+    order_keys = {"j_hanging_chad"}
+    if not hand or not any(card.get("key") in order_keys for card in jokers):
+        return None
+    ordered = list(play)
+    if any(card.get("key") == "j_hanging_chad" for card in jokers) and ordered:
+        ordered = [ordered[0]] + [index for index in play if index not in {ordered[0]}]
+    remaining = [index for index in range(len(hand)) if index not in ordered]
+    permutation = ordered + remaining
+    if permutation == list(range(len(hand))):
+        return None
+    return permutation
+
+
 def is_full(area):
     return area["count"] >= area["limit"]
 
@@ -492,6 +660,12 @@ def shop_options(state):
     joker_full = is_full(state["jokers"])
     consumables_full = is_full(state["consumables"])
     options = []
+    packs = state.get("packs", {}).get("cards", [])
+    if PARAMS["buy_packs"]:
+        for index, pack in enumerate(packs):
+            cost = pack.get("cost", {}).get("buy")
+            if isinstance(cost, int) and cost <= state["money"] and cost <= PARAMS["max_pack_price"]:
+                options.append((2, cost, index))
     for index, card in enumerate(state["shop"]["cards"]):
         price = card["cost"]["buy"]
         if price > state["money"]:
@@ -583,6 +757,7 @@ def can_reroll(state, rerolls_done):
 
 def shop(state):
     state = use_held_planets(state)
+    state = use_consumable(state)
     rerolls_done = 0
     actions = 0
     while actions < SHOP_ACTION_LIMIT:
@@ -590,8 +765,12 @@ def shop(state):
         options = shop_options(state)
         voucher = affordable_voucher(state)
         replacement = joker_replacement(state)
+        consumable_to_sell = sellable_consumable(state)
         if voucher is not None:
             state = rpc("buy", {"voucher": voucher})
+            actions += 1
+        elif consumable_to_sell is not None:
+            state = rpc("sell", {"consumable": consumable_to_sell})
             actions += 1
         elif replacement is not None:
             weakest_index, replacement_index = replacement
@@ -615,8 +794,15 @@ def shop(state):
             state = use_held_planets(state)
             actions += 1
         elif options:
-            state = rpc("buy", {"card": options[0][2]})
+            kind, price, index = options[0]
+            if kind == 2:
+                state = rpc("buy", {"pack": index})
+            else:
+                state = rpc("buy", {"card": index})
+            if state.get("state") == "SMODS_BOOSTER_OPENED":
+                return state
             state = use_held_planets(state)
+            state = use_consumable(state)
             actions += 1
         elif can_reroll(state, rerolls_done):
             state = rpc("reroll")
@@ -634,13 +820,72 @@ def shop(state):
 
 
 def play_hand(state):
+    state = use_consumable(state)
     hand = state.get("hand", {}).get("cards", [])
     if not hand:
         raise RuntimeError("SELECTING_HAND has no cards")
     play, discard = decide(hand, state)
+    permutation = rearrange_hand(state, play)
+    if permutation is not None:
+        state = rpc("rearrange", {"hand": permutation})
+        hand = state.get("hand", {}).get("cards", hand)
+        play, discard = decide(hand, state)
     if discard:
         return rpc("discard", {"cards": discard})
     return rpc("play", {"cards": play})
+
+
+def blind_action(state):
+    if not PARAMS["skip_blinds"]:
+        return rpc("select")
+    blinds = state.get("blinds", {})
+    if isinstance(blinds, dict):
+        entries = list(blinds.values())
+    elif isinstance(blinds, list):
+        entries = blinds
+    else:
+        entries = []
+    for blind in entries:
+        if not isinstance(blind, dict):
+            continue
+        blind_type = str(blind.get("type", "")).upper()
+        blind_name = str(blind.get("name", "")).lower()
+        status = str(blind.get("status", "")).upper()
+        if status != "SELECT":
+            continue
+        if blind_type in {"SMALL", "BIG"} or "small blind" in blind_name or "big blind" in blind_name:
+            return rpc("skip")
+    return rpc("select")
+
+
+def pack_action(state):
+    pack = state.get("pack", {})
+    cards = pack.get("cards", []) if isinstance(pack, dict) else []
+    if not cards:
+        return rpc("pack", {"skip": True})
+    hand = state.get("hand", {}).get("cards", [])
+    for index, card in enumerate(cards):
+        card_set = card.get("set")
+        if card_set == "JOKER":
+            is_negative = any(
+                modifier.get("edition") == "NEGATIVE"
+                for modifier in card_field_maps(card, "modifier")
+            )
+            if area_has_room(state.get("jokers")) or is_negative:
+                return rpc("pack", {"card": index})
+            continue
+        if card_set in {"DEFAULT", "ENHANCED", "PLANET"}:
+            return rpc("pack", {"card": index})
+        if card_set in {"TAROT", "SPECTRAL"}:
+            if not consumable_is_usable(card, state):
+                continue
+            targets = consumable_targets(card, hand)
+            if targets is None:
+                continue
+            if targets:
+                return rpc("pack", {"card": index, "targets": targets})
+            return rpc("pack", {"card": index})
+    return rpc("pack", {"skip": True})
 
 
 def step(state):
@@ -650,13 +895,19 @@ def step(state):
         raise RuntimeError("Game state is missing")
     match state_name:
         case "BLIND_SELECT":
-            return rpc("select")
+            return blind_action(state)
         case "SELECTING_HAND":
             return play_hand(state)
         case "ROUND_EVAL":
             return rpc("cash_out")
         case "SHOP":
             return shop(state)
+        case "SMODS_BOOSTER_OPENED":
+            return pack_action(state)
+        case "MENU":
+            raise RuntimeError("MENU state requires an explicit start or menu action")
+        case "GAME_OVER":
+            raise RuntimeError("GAME_OVER state has no further game action")
         case _:
             raise RuntimeError(f"Unknown game state: {state_name!r}")
 

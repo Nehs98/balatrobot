@@ -469,3 +469,546 @@ def test_log_crash_preserves_existing_crash_record(tmp_path, monkeypatch):
     assert record["error"] == "RuntimeError('Shop loop made no progress')"
     assert record["params"] == bot.PARAMS
     assert record["state"] == state
+
+
+def test_blind_select_calls_select(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+
+    bot.blind_action({"blinds": {"small": {"type": "SMALL", "status": "SELECT"}}})
+
+    assert calls == [("select", None)]
+
+
+def test_blind_skip_calls_skip_for_selected_small_blind(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setitem(bot.PARAMS, "skip_blinds", True)
+    state = {"blinds": {"small": {"type": "SMALL", "status": "SELECT"}}}
+
+    bot.blind_action(state)
+
+    assert calls == [("skip", None)]
+
+
+def test_shop_options_include_affordable_packs():
+    state = {
+        "money": 6,
+        "jokers": {"count": 0, "limit": 5},
+        "consumables": {"count": 0, "limit": 2},
+        "packs": {
+            "cards": [
+                {"key": "p_arcana_normal_1", "cost": {"buy": 4}},
+                {"key": "p_spectral_mega_1", "cost": {"buy": 8}},
+            ]
+        },
+        "shop": {"cards": []},
+    }
+
+    assert bot.shop_options(state)[0][:2] == (2, 4)
+
+
+def test_pack_selection_uses_pack_card_target_argument(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "state": "SMODS_BOOSTER_OPENED",
+        "pack": {"cards": [{"key": "c_magician", "set": "TAROT"}]},
+        "hand": {"cards": [card("A", "H"), card("K", "H")]},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"card": 0, "targets": [0, 1]})]
+
+
+def test_pack_selection_can_skip(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+
+    bot.pack_action({"state": "SMODS_BOOSTER_OPENED", "pack": {"cards": []}})
+
+    assert calls == [("pack", {"skip": True})]
+
+
+def test_targeted_consumable_use_uses_cards_argument(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "consumables": {"cards": [{"key": "c_magician", "set": "TAROT"}]},
+        "hand": {"cards": [card("A", "H"), card("K", "H")]},
+    }
+
+    bot.use_consumable(state)
+
+    assert calls == [("use", {"consumable": 0, "cards": [0, 1]})]
+
+
+def test_untargeted_consumable_use_does_not_add_cards(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "consumables": {
+            "cards": [{"key": "c_fool", "set": "TAROT"}],
+            "count": 1,
+            "limit": 2,
+        },
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.use_consumable(state)
+
+    assert calls == [("use", {"consumable": 0})]
+
+
+def test_sell_consumable_uses_consumable_argument():
+    state = {
+        "consumables": {
+            "cards": [{"key": "c_fool", "set": "TAROT"}],
+            "count": 2,
+            "limit": 2,
+        }
+    }
+
+    assert bot.sellable_consumable(state) == 0
+
+
+def test_rearrange_hand_only_runs_for_enabled_order_effect(monkeypatch):
+    monkeypatch.setitem(bot.PARAMS, "rearrange_for_effects", True)
+    state = {
+        "hand": {"cards": [card("A", "H"), card("K", "H"), card("Q", "H")]},
+        "jokers": {"cards": [{"key": "j_hanging_chad"}]},
+    }
+
+    assert bot.rearrange_hand(state, [1, 2]) == [1, 2, 0]
+
+
+def test_rearrange_hand_skips_normal_hand_policy(monkeypatch):
+    monkeypatch.setitem(bot.PARAMS, "rearrange_for_effects", False)
+    state = {
+        "hand": {"cards": [card("A", "H"), card("K", "H"), card("Q", "H")]},
+        "jokers": {"cards": [{"key": "j_hanging_chad"}]},
+    }
+
+    assert bot.rearrange_hand(state, [0, 1]) is None
+
+
+def test_step_handles_each_normal_game_state(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setitem(bot.PARAMS, "skip_blinds", False)
+
+    bot.step({"state": "BLIND_SELECT"})
+    bot.step({"state": "ROUND_EVAL"})
+    bot.step({"state": "SMODS_BOOSTER_OPENED", "pack": {"cards": []}})
+
+    assert calls == [
+        ("select", None),
+        ("cash_out", None),
+        ("pack", {"skip": True}),
+    ]
+
+
+def test_consumable_target_counts_cover_1_2_and_3_targets():
+    assert bot.consumable_target_count({"key": "c_lovers", "set": "TAROT"}) == 1
+    assert bot.consumable_target_count({"key": "c_magician", "set": "TAROT"}) == 2
+    assert bot.consumable_target_count({"key": "c_star", "set": "TAROT"}) == 3
+    assert bot.consumable_target_count({"key": "c_talisman", "set": "SPECTRAL"}) == 1
+
+
+def test_unsupported_consumable_is_not_sent(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "consumables": {"cards": [{"key": "c_unknown", "set": "TAROT"}]},
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    assert bot.use_consumable(state) == state
+    assert calls == []
+
+
+def test_three_target_consumable_use_uses_three_cards(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "consumables": {"cards": [{"key": "c_star", "set": "TAROT"}]},
+        "hand": {"cards": [card("A", "H"), card("K", "H"), card("Q", "H")]},
+    }
+
+    bot.use_consumable(state)
+
+    assert calls == [("use", {"consumable": 0, "cards": [0, 1, 2]})]
+
+
+def test_pack_uses_targets_not_cards(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {"cards": [{"key": "c_star", "set": "TAROT"}]},
+        "hand": {"cards": [card("A", "H"), card("K", "H"), card("Q", "H")]},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"card": 0, "targets": [0, 1, 2]})]
+
+
+def test_pack_unsupported_card_is_skipped(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {"cards": [{"key": "c_unknown", "set": "TAROT"}]},
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"skip": True})]
+
+
+def test_play_hand_recomputes_play_and_discard_after_rearrange(monkeypatch):
+    monkeypatch.setitem(bot.PARAMS, "rearrange_for_effects", True)
+    original = {"cards": [card("2", "C"), card("K", "H"), card("Q", "D")]}
+    updated = {"cards": [card("K", "H"), card("Q", "D"), card("2", "C")]}
+    state = {"state": "SELECTING_HAND", "hand": original, "jokers": {"cards": [{"key": "j_hanging_chad"}]}}
+    calls = []
+    decisions = iter([
+        ([1, 2], [0]),
+        ([0, 1], []),
+    ])
+    monkeypatch.setattr(bot, "decide", lambda hand, state: next(decisions))
+
+    def fake_rpc(method, params=None):
+        calls.append((method, params))
+        if method == "rearrange":
+            return {"state": "SELECTING_HAND", "hand": updated, "jokers": {"cards": [{"key": "j_hanging_chad"}]}}
+        return {}
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+    bot.play_hand(state)
+
+    assert calls == [
+        ("rearrange", {"hand": [1, 2, 0]}),
+        ("play", {"cards": [0, 1]}),
+    ]
+
+
+def test_up_to_target_consumable_uses_available_cards(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "consumables": {"cards": [{"key": "c_strength", "set": "TAROT"}]},
+        "hand": {"cards": [card("A", "H"), card("K", "H")]},
+    }
+
+    bot.use_consumable(state)
+
+    assert calls == [("use", {"consumable": 0, "cards": [0, 1]})]
+
+
+def test_insufficient_exact_targets_pack_is_skipped(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {"cards": [{"key": "c_death", "set": "TAROT"}]},
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"skip": True})]
+
+
+def test_planet_pack_card_is_selected_without_targets(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {"cards": [{"key": "c_mercury", "set": "PLANET"}]},
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"card": 0})]
+
+
+def test_ankh_is_used_without_cards_when_preconditions_are_met(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "consumables": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
+        "jokers": {"cards": [card("A", "H", key="j_joker")], "count": 1, "limit": 5},
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.use_consumable(state)
+
+    assert calls == [("use", {"consumable": 0})]
+
+
+def test_hex_is_used_without_cards_when_preconditions_are_met(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "consumables": {"cards": [{"key": "c_hex", "set": "SPECTRAL"}]},
+        "jokers": {"cards": [card("A", "H", key="j_joker")], "count": 1, "limit": 5},
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.use_consumable(state)
+
+    assert calls == [("use", {"consumable": 0})]
+
+
+def test_ankh_is_not_used_without_jokers(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "consumables": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
+        "jokers": {"cards": [], "count": 0, "limit": 5},
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.use_consumable(state)
+
+    assert calls == []
+
+
+def test_ankh_is_used_with_joker_when_slots_are_full(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "consumables": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
+        "jokers": {
+            "cards": [card("A", "H", key=f"j_{index}") for index in range(5)],
+            "count": 5,
+            "limit": 5,
+        },
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.use_consumable(state)
+
+    assert calls == [("use", {"consumable": 0})]
+
+
+def test_hex_is_not_used_when_all_jokers_have_editions(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "consumables": {"cards": [{"key": "c_hex", "set": "SPECTRAL"}]},
+        "jokers": {
+            "cards": [card("A", "H", key="j_joker", edition="POLYCHROME")],
+            "count": 1,
+            "limit": 5,
+        },
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.use_consumable(state)
+
+    assert calls == []
+
+
+def test_ankh_pack_selection_has_no_targets(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
+        "jokers": {"cards": [card("A", "H", key="j_joker")], "count": 1, "limit": 5},
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"card": 0})]
+
+
+def test_shop_returns_opened_pack_state(monkeypatch):
+    state = {
+        "jokers": {"cards": [], "count": 0, "limit": 5},
+        "consumables": {"cards": [], "count": 0, "limit": 2},
+        "packs": {
+            "cards": [{"key": "p_arcana_normal_1", "cost": {"buy": 4}}],
+        },
+        "shop": {"cards": []},
+        "vouchers": {"cards": []},
+        "money": 10,
+        "round": {"reroll_cost": 5},
+    }
+    opened = {
+        "state": "SMODS_BOOSTER_OPENED",
+        "pack": {"cards": [{"key": "c_fool", "set": "TAROT"}]},
+        "hand": {"cards": [card("A", "H")]},
+    }
+    calls = []
+
+    def fake_rpc(method, params=None):
+        calls.append((method, params))
+        if method == "buy":
+            return opened
+        return opened
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+
+    assert bot.shop(state) == opened
+    assert calls == [("buy", {"pack": 0})]
+
+
+def test_pack_selects_joker_card_when_room(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {"cards": [{"key": "j_joker", "set": "JOKER"}]},
+        "jokers": {"cards": [], "count": 0, "limit": 5},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"card": 0})]
+
+
+def test_pack_selects_negative_joker_when_slots_are_full(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {
+            "cards": [
+                card("A", "H", key="j_negative", edition="NEGATIVE"),
+            ],
+        },
+        "jokers": {
+            "cards": [card("A", "H", key=f"j_{index}") for index in range(5)],
+            "count": 5,
+            "limit": 5,
+        },
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"card": 0})]
+
+
+def test_pack_skips_full_joker_slots_then_selects_standard_card(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {
+            "cards": [
+                {"key": "j_joker", "set": "JOKER"},
+                {"key": "H_A", "set": "DEFAULT"},
+            ]
+        },
+        "jokers": {"cards": [card("A", "H", key="j_joker")], "count": 1, "limit": 1},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"card": 1})]
+
+
+def test_pack_skips_full_joker_slots_when_no_other_card(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {"cards": [{"key": "j_joker", "set": "JOKER"}]},
+        "jokers": {"cards": [card("A", "H", key="j_joker")], "count": 1, "limit": 1},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"skip": True})]
+
+
+def test_pack_selects_standard_card(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {"cards": [{"key": "S_K", "set": "DEFAULT"}]},
+        "jokers": {"cards": [], "count": 0, "limit": 5},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"card": 0})]
+
+
+def test_pack_attempts_later_card_after_unsuitable_first(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    state = {
+        "pack": {
+            "cards": [
+                {"key": "c_death", "set": "TAROT"},
+                {"key": "j_joker", "set": "JOKER"},
+            ]
+        },
+        "jokers": {"cards": [], "count": 0, "limit": 5},
+        "hand": {"cards": [card("A", "H")]},
+    }
+
+    bot.pack_action(state)
+
+    assert calls == [("pack", {"card": 1})]
+
+
+def test_boss_blind_is_never_skipped(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setitem(bot.PARAMS, "skip_blinds", True)
+    state = {
+        "blinds": {
+            "boss": {"type": "Boss", "status": "SELECT", "name": "The Wall"},
+        }
+    }
+
+    bot.blind_action(state)
+
+    assert calls == [("select", None)]
+
+
+def test_blind_statuses_other_than_select_are_not_skipped(monkeypatch):
+    calls = []
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setitem(bot.PARAMS, "skip_blinds", True)
+    for status in ("SKIPPED", "UPCOMING", "DEFEATED", "CURRENT"):
+        state = {
+            "blinds": {
+                "small": {"type": "Small", "status": status, "name": "Small Blind"},
+            }
+        }
+        bot.blind_action(state)
+
+    assert calls == [("select", None)] * 4
+
+
+def test_shop_consumable_sell_rechecks_fresh_indices(monkeypatch):
+    calls = []
+    monkeypatch.setitem(bot.PARAMS, "max_rerolls", 0)
+    state = {
+        "jokers": {"cards": [], "count": 0, "limit": 5},
+        "consumables": {
+            "cards": [{"key": "c_fool", "set": "TAROT"}],
+            "count": 1,
+            "limit": 1,
+        },
+        "shop": {"cards": []},
+        "vouchers": {"cards": []},
+        "money": 20,
+        "round": {"reroll_cost": 5},
+    }
+
+    def fake_rpc(method, params=None):
+        calls.append((method, params))
+        if method == "sell":
+            state["consumables"] = {"cards": [], "count": 0, "limit": 1}
+            return state
+        if method == "next_round":
+            return state
+        return state
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+    bot.shop(state)
+
+    assert calls == [("sell", {"consumable": 0}), ("next_round", None)]
