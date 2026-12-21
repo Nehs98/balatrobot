@@ -13,4 +13,4 @@ Rules:
 - List seeds that end the same way under every params group, since parameter tuning cannot fix those.
 - Say clearly when differences are only one or two games, because that is noise.
 - Finish with one concrete next change, naming the PARAMS key or the function in `bot.py`.
-- Do not edit files. `results.csv` is deleted at the start of every run, so tell the user to copy it before starting a new run. `best_params.json` is preserved across runs.
+- Do not edit files. Each run archives the previous `results.csv` in `src/balatrobot/old/` and writes a fresh one. `best_params.json` and `seeds.json` are preserved across runs.

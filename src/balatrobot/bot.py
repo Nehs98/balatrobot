@@ -12,6 +12,7 @@ import os
 import random
 import time
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 import requests
@@ -20,6 +21,7 @@ URL = "http://127.0.0.1:12346"
 RPC_TIMEOUT_SECONDS = 120
 BASE_DIR = Path(__file__).resolve().parent
 LOG_FILE = BASE_DIR / "results.csv"
+ARCHIVE_DIR = BASE_DIR / "old"
 LOG_HEADER = ["time", "seed", "ante", "round", "won", "params", "actions", "joker_field_shapes"]
 BEST_FILE = BASE_DIR / "best_params.json"
 SEEDS_FILE = BASE_DIR / "seeds.json"
@@ -640,9 +642,11 @@ def load_seeds():
     return seeds
 
 
-def reset_results():
-    if os.path.exists(LOG_FILE):
-        os.remove(LOG_FILE)
+def archive_results():
+    if LOG_FILE.exists():
+        ARCHIVE_DIR.mkdir(exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        LOG_FILE.replace(ARCHIVE_DIR / f"results_{timestamp}.csv")
 
 
 def play_game(seed):
@@ -713,7 +717,7 @@ def load_best():
 
 def main():
     random.seed(TUNING_RANDOM_SEED)
-    reset_results()
+    archive_results()
     seeds = load_seeds()
     best_params, best_score = load_best()
     if best_score is None:
