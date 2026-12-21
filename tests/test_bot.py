@@ -1,3 +1,4 @@
+import csv
 import json
 import re
 
@@ -247,3 +248,224 @@ def test_archive_results_moves_existing_log_with_timestamp(tmp_path, monkeypatch
     assert re.fullmatch(r"results_\d{8}_\d{6}_\d{6}\.csv", archived[0].name)
     assert archived[0].read_text() == "existing run\n"
     assert not log_file.exists()
+
+
+def test_step_rejects_unknown_game_state():
+    try:
+        bot.step({"state": "NEW_UNKNOWN_STATE"})
+    except RuntimeError as error:
+        assert "Unknown game state" in str(error)
+        assert "NEW_UNKNOWN_STATE" in str(error)
+    else:
+        assert False, "Unknown game states must raise RuntimeError"
+
+
+def test_step_rejects_missing_game_state():
+    try:
+        bot.step({})
+    except RuntimeError as error:
+        assert "missing" in str(error)
+    else:
+        assert False, "Missing game states must raise RuntimeError"
+
+
+def test_play_hand_rejects_missing_hand_instead_of_polling(monkeypatch):
+    calls = []
+
+    def fake_rpc(method, params=None):
+        calls.append((method, params))
+        return {}
+
+    monkeypatch.setattr(bot, "rpc", fake_rpc)
+
+    try:
+        bot.play_hand({"state": "SELECTING_HAND", "hand": {"cards": []}})
+    except RuntimeError as error:
+        assert "no cards" in str(error)
+    else:
+        assert False, "Missing hands must raise RuntimeError"
+
+    assert calls == []
+
+
+def test_planet_use_reports_no_progress(monkeypatch):
+    state = {
+        "consumables": {
+            "cards": [{"set": "PLANET", "key": "c_mars"}],
+        },
+    }
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: state)
+
+    try:
+        bot.use_held_planets(state)
+    except RuntimeError as error:
+        assert "no progress" in str(error)
+    else:
+        assert False, "Planet use loops must report lack of progress"
+
+
+def test_shop_reports_no_progress(monkeypatch):
+    state = {
+        "jokers": {"cards": [], "count": 0, "limit": 5},
+        "consumables": {"cards": [], "count": 0, "limit": 2},
+        "shop": {"cards": []},
+        "vouchers": {"cards": [{"cost": {"buy": 1}}]},
+        "money": 20,
+        "round": {"reroll_cost": 5},
+    }
+    monkeypatch.setattr(bot, "rpc", lambda method, params=None: state)
+
+    try:
+        bot.shop(state)
+    except RuntimeError as error:
+        assert "no progress" in str(error)
+    else:
+        assert False, "Shop loops must report lack of progress"
+
+
+def test_load_seeds_requires_exact_fixed_seed_set(tmp_path, monkeypatch):
+    seeds_file = tmp_path / "seeds.json"
+    seeds = [f"SEED{index}" for index in range(bot.GAMES_PER_TEST)]
+    seeds_file.write_text(json.dumps(seeds))
+    monkeypatch.setattr(bot, "SEEDS_FILE", seeds_file)
+
+    assert bot.load_seeds() == seeds
+
+    seeds_file.write_text(json.dumps(["SEED1"] * (bot.GAMES_PER_TEST - 1)))
+    try:
+        bot.load_seeds()
+    except ValueError as error:
+        assert "exactly 20" in str(error)
+    else:
+        assert False, "The benchmark seed set must contain exactly 20 seeds"
+
+
+def test_load_seeds_rejects_duplicate_seeds(tmp_path, monkeypatch):
+    seeds_file = tmp_path / "seeds.json"
+    seeds = [f"SEED{index}" for index in range(bot.GAMES_PER_TEST)]
+    seeds[-1] = seeds[0]
+    seeds_file.write_text(json.dumps(seeds))
+    monkeypatch.setattr(bot, "SEEDS_FILE", seeds_file)
+
+    try:
+        bot.load_seeds()
+    except ValueError as error:
+        assert "distinct" in str(error)
+    else:
+        assert False, "Duplicate benchmark seeds must be rejected"
+
+
+def test_benchmark_contract():
+    assert bot.GAMES_PER_TEST == 20
+    assert bot.BENCHMARK_DECK == "RED"
+    assert bot.BENCHMARK_STAKE == "WHITE"
+    assert "planet_action_limit" not in bot.PARAMS
+    assert "shop_action_limit" not in bot.PARAMS
+    assert "max_state_repeats" not in bot.PARAMS
+    assert "planet_action_limit" not in bot.TWEAKS
+    assert "shop_action_limit" not in bot.TWEAKS
+    assert "max_state_repeats" not in bot.TWEAKS
+
+
+def test_last_observed_context_uses_documented_state_fields():
+    state = {
+        "state": "GAME_OVER",
+        "ante_num": 3,
+        "round_num": 8,
+        "won": False,
+        "money": 12,
+        "round": {
+            "hands_left": 0,
+            "hands_played": 4,
+            "discards_left": 1,
+            "discards_used": 2,
+            "chips": 500,
+        },
+        "blinds": [
+            {
+                "type": "Boss",
+                "status": "DEFEATED",
+                "name": "The Wall",
+                "effect": "Halves hand size",
+                "score": 3000,
+            }
+        ],
+    }
+
+    context = bot.last_observed_context(state)
+
+    assert context["state"] == "GAME_OVER"
+    assert context["ante_num"] == 3
+    assert context["round_num"] == 8
+    assert context["won"] is False
+    assert context["money"] == 12
+    assert context["round"]["hands_left"] == 0
+    assert context["blinds"][0]["status"] == "DEFEATED"
+    assert "defeat_reason" not in context
+    assert "reason" not in context
+
+
+def test_last_observed_context_accepts_blinds_mapping():
+    state = {
+        "state": "GAME_OVER",
+        "blinds": {
+            "boss": {
+                "type": "Boss",
+                "status": "DEFEATED",
+                "name": "The Needle",
+            }
+        },
+    }
+
+    context = bot.last_observed_context(state)
+
+    assert context["blinds"][0]["name"] == "The Needle"
+
+
+def test_log_result_preserves_columns_and_adds_last_context(tmp_path, monkeypatch):
+    log_file = tmp_path / "results.csv"
+    monkeypatch.setattr(bot, "LOG_FILE", log_file)
+    bot.ACTION_COUNTS.clear()
+    bot.ACTION_COUNTS.update({"play": 4, "discard": 2})
+    bot.JOKER_FIELD_SHAPES.clear()
+    bot.JOKER_FIELD_SHAPES.update({"jokers.value:dict"})
+    state = {
+        "seed": "DISTINCT1",
+        "ante_num": 2,
+        "round_num": 5,
+        "won": False,
+        "money": 7,
+        "state": "GAME_OVER",
+        "round": {"hands_left": 0, "discards_left": 1},
+        "blinds": [{"type": "Boss", "status": "DEFEATED", "name": "The Eye"}],
+    }
+    params = {"keep_high_cards": 3}
+
+    bot.log_result(state, params)
+
+    with log_file.open(newline="") as file:
+        rows = list(csv.reader(file))
+    assert rows[0] == bot.LOG_HEADER
+    assert len(rows) == 2
+    assert rows[1][1:5] == ["DISTINCT1", "2", "5", "False"]
+    assert json.loads(rows[1][5]) == params
+    assert json.loads(rows[1][6]) == {"play": 4, "discard": 2}
+    assert json.loads(rows[1][7]) == ["jokers.value:dict"]
+    context = json.loads(rows[1][8])
+    assert context["state"] == "GAME_OVER"
+    assert context["round"]["hands_left"] == 0
+    assert context["blinds"][0]["status"] == "DEFEATED"
+
+
+def test_log_crash_preserves_existing_crash_record(tmp_path, monkeypatch):
+    crash_file = tmp_path / "crashes.jsonl"
+    monkeypatch.setattr(bot, "CRASH_FILE", crash_file)
+    state = {"state": "SHOP", "ante_num": 2, "round_num": 6}
+
+    bot.log_crash("DISTINCT1", state, RuntimeError("Shop loop made no progress"))
+
+    record = json.loads(crash_file.read_text().strip())
+    assert record["seed"] == "DISTINCT1"
+    assert record["error"] == "RuntimeError('Shop loop made no progress')"
+    assert record["params"] == bot.PARAMS
+    assert record["state"] == state

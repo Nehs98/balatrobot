@@ -23,7 +23,17 @@ RPC_TIMEOUT_SECONDS = 120
 BASE_DIR = Path(__file__).resolve().parent
 LOG_FILE = BASE_DIR / "results.csv"
 ARCHIVE_DIR = BASE_DIR / "old"
-LOG_HEADER = ["time", "seed", "ante", "round", "won", "params", "actions", "joker_field_shapes"]
+LOG_HEADER = [
+    "time",
+    "seed",
+    "ante",
+    "round",
+    "won",
+    "params",
+    "actions",
+    "joker_field_shapes",
+    "last_observed_context",
+]
 BEST_FILE = BASE_DIR / "best_params.json"
 SEEDS_FILE = BASE_DIR / "seeds.json"
 SEED_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789"
@@ -35,6 +45,11 @@ TUNING_RANDOM_SEED = 0
 CRASH_FILE = BASE_DIR / "crashes.jsonl"
 MAX_STEPS_PER_GAME = 2000
 CODE_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+BENCHMARK_DECK = "RED"
+BENCHMARK_STAKE = "WHITE"
+PLANET_ACTION_LIMIT = 10
+SHOP_ACTION_LIMIT = 50
+MAX_STATE_REPEATS = 5
 
 PARAMS = {
     "keep_high_cards": 3,
@@ -445,20 +460,26 @@ def planet_indices(state):
 
 def use_held_planets(state):
     planets = planet_indices(state)
+    actions = 0
     while planets:
+        if actions >= PLANET_ACTION_LIMIT:
+            raise RuntimeError(
+                f"Planet use loop reached {actions} actions without completing"
+            )
         held = state.get("consumables", {}).get("cards", [])
         index = planets[0]
         if index >= len(held):
             break
         consumed = copy.deepcopy(held[index])
         state = rpc("use", {"consumable": index})
+        actions += 1
         remaining = state.get("consumables", {}).get("cards", [])
         consumed_count = sum(card == consumed for card in held)
         remaining_count = sum(card == consumed for card in remaining)
         planet_count = len(planet_indices(state))
         consumed_verified = remaining_count < consumed_count or planet_count < len(planets)
         if not consumed_verified:
-            break
+            raise RuntimeError("Planet use made no progress")
         planets = planet_indices(state)
     return state
 
@@ -563,12 +584,15 @@ def can_reroll(state, rerolls_done):
 def shop(state):
     state = use_held_planets(state)
     rerolls_done = 0
-    while True:
+    actions = 0
+    while actions < SHOP_ACTION_LIMIT:
+        previous = copy.deepcopy(state)
         options = shop_options(state)
         voucher = affordable_voucher(state)
         replacement = joker_replacement(state)
         if voucher is not None:
             state = rpc("buy", {"voucher": voucher})
+            actions += 1
         elif replacement is not None:
             weakest_index, replacement_index = replacement
             replacement_card = state["shop"]["cards"][replacement_index]
@@ -589,21 +613,30 @@ def shop(state):
             if current_replacement is not None:
                 state = rpc("buy", {"card": current_replacement})
             state = use_held_planets(state)
+            actions += 1
         elif options:
             state = rpc("buy", {"card": options[0][2]})
             state = use_held_planets(state)
+            actions += 1
         elif can_reroll(state, rerolls_done):
             state = rpc("reroll")
             rerolls_done += 1
+            actions += 1
         else:
             break
+        if state == previous:
+            raise RuntimeError("Shop action made no progress")
+    if actions >= SHOP_ACTION_LIMIT:
+        raise RuntimeError(
+            f"Shop loop reached {actions} actions without completing"
+        )
     return rpc("next_round")
 
 
 def play_hand(state):
     hand = state.get("hand", {}).get("cards", [])
     if not hand:
-        return rpc("gamestate")
+        raise RuntimeError("SELECTING_HAND has no cards")
     play, discard = decide(hand, state)
     if discard:
         return rpc("discard", {"cards": discard})
@@ -612,7 +645,10 @@ def play_hand(state):
 
 def step(state):
     observe_joker_field_shapes(state)
-    match state["state"]:
+    state_name = state.get("state")
+    if not isinstance(state_name, str) or not state_name:
+        raise RuntimeError("Game state is missing")
+    match state_name:
         case "BLIND_SELECT":
             return rpc("select")
         case "SELECTING_HAND":
@@ -622,7 +658,7 @@ def step(state):
         case "SHOP":
             return shop(state)
         case _:
-            return rpc("gamestate")
+            raise RuntimeError(f"Unknown game state: {state_name!r}")
 
 
 def report(state):
@@ -636,17 +672,59 @@ def overall_round_score(state):
     return state.get("round_num", 0)
 
 
+def last_observed_context(state):
+    round_state = state.get("round")
+    if not isinstance(round_state, dict):
+        round_state = {}
+    blinds = state.get("blinds")
+    if isinstance(blinds, dict):
+        blind_entries = list(blinds.values())
+    elif isinstance(blinds, list):
+        blind_entries = blinds
+    else:
+        blind_entries = []
+    return {
+        "state": state.get("state"),
+        "ante_num": state.get("ante_num", 0),
+        "round_num": state.get("round_num", 0),
+        "won": state.get("won", False),
+        "money": state.get("money"),
+        "round": {
+            name: round_state.get(name)
+            for name in ("hands_left", "hands_played", "discards_left", "discards_used", "chips")
+            if name in round_state
+        },
+        "blinds": [
+            {
+                name: blind.get(name)
+                for name in ("type", "status", "name", "effect", "score")
+                if name in blind
+            }
+            for blind in blind_entries
+            if isinstance(blind, dict)
+        ],
+    }
+
+
 def random_seed():
     return "".join(random.choice(SEED_CHARS) for _ in range(8))
 
 
 def load_seeds():
-    if os.path.exists(SEEDS_FILE):
-        with open(SEEDS_FILE) as file:
-            return json.load(file)
-    seeds = [random_seed() for _ in range(GAMES_PER_TEST)]
-    with open(SEEDS_FILE, "w") as file:
-        json.dump(seeds, file)
+    if not os.path.exists(SEEDS_FILE):
+        raise FileNotFoundError(f"Fixed benchmark seed file not found: {SEEDS_FILE}")
+    with open(SEEDS_FILE) as file:
+        seeds = json.load(file)
+    if not isinstance(seeds, list) or len(seeds) != GAMES_PER_TEST:
+        raise ValueError(
+            f"{SEEDS_FILE} must contain exactly {GAMES_PER_TEST} fixed seeds"
+        )
+    if not all(isinstance(seed, str) and seed for seed in seeds):
+        raise ValueError(f"{SEEDS_FILE} must contain only non-empty seed strings")
+    if len(set(seeds)) != len(seeds):
+        raise ValueError(
+            f"{SEEDS_FILE} must contain 20 distinct seeds"
+        )
     return seeds
 
 
@@ -672,13 +750,32 @@ def play_game(seed):
     ACTION_COUNTS.clear()
     JOKER_FIELD_SHAPES.clear()
     rpc("menu")
-    state = rpc("start", {"deck": "RED", "stake": "WHITE", "seed": seed})
+    state = rpc("start", {
+        "deck": BENCHMARK_DECK,
+        "stake": BENCHMARK_STAKE,
+        "seed": seed,
+    })
+    if not isinstance(state, dict) or not state.get("state"):
+        raise RuntimeError("Start returned a game state with no state field")
     print(f"Started game with seed: {state['seed']}")
     steps = 0
+    previous_signature = None
+    repeated_states = 0
     try:
         while state["state"] != "GAME_OVER":
             if steps >= MAX_STEPS_PER_GAME:
                 raise RuntimeError(f"Stuck in state {state['state']}")
+            signature = json.dumps(state, sort_keys=True, default=str)
+            if signature == previous_signature:
+                repeated_states += 1
+            else:
+                repeated_states = 0
+            if repeated_states >= MAX_STATE_REPEATS:
+                raise RuntimeError(
+                    f"No progress in state {state['state']}: "
+                    f"state repeated {repeated_states + 1} times"
+                )
+            previous_signature = signature
             state = step(state)
             steps += 1
     except Exception as error:
@@ -703,6 +800,7 @@ def log_result(state, params):
             json.dumps(params),
             json.dumps(dict(ACTION_COUNTS), sort_keys=True),
             json.dumps(sorted(JOKER_FIELD_SHAPES)),
+            json.dumps(last_observed_context(state), sort_keys=True),
         ])
 
 
