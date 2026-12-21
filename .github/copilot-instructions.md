@@ -10,6 +10,7 @@ Python bot that plays Balatro by itself and improves over many runs. Phase 1: si
 - Keep answers short and one step at a time.
 - Every decision rule must read its numbers and switches from the PARAMS dictionary, so the tuner can change them. Add a matching entry in TWEAKS for numeric params.
 - Never guess BalatroBot API field names or method parameters. If unsure, say so and check https://coder.github.io/balatrobot/latest/api/ first.
+- Do not fetch pages from balatrogame.fandom.com; use other sources instead.
 
 ## Project layout
 - Single script: src/balatrobot/bot.py. Small functions, no classes.

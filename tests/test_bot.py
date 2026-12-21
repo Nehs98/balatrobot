@@ -2,16 +2,34 @@ import csv
 import json
 import re
 
+import pytest
+
 from balatrobot import bot
 
 
-def card(rank, suit, *, key=None, cost=None, edition=None):
+def card(
+    rank,
+    suit,
+    *,
+    key=None,
+    cost=None,
+    edition=None,
+    enhancement=None,
+    seal=None,
+    debuffed=False,
+):
     return {
         "key": key,
         "set": "JOKER" if key else "DEFAULT",
         "value": {"rank": rank, "suit": suit, "effect": "effect"},
-        "modifier": {"edition": edition, "rental": False, "eternal": False},
-        "state": {"debuff": False},
+        "modifier": {
+            "edition": edition,
+            "enhancement": enhancement,
+            "seal": seal,
+            "rental": False,
+            "eternal": False,
+        },
+        "state": {"debuff": debuffed},
         "cost": cost or {"buy": 0, "sell": 0},
     }
 
@@ -48,6 +66,444 @@ def test_best_hand_finds_full_house():
     assert made
 
 
+@pytest.mark.parametrize(
+    ("cards", "expected"),
+    [
+        ([("9", "H"), ("9", "H"), ("9", "H"), ("9", "H"), ("9", "H")], "flush five"),
+        ([("8", "H"), ("8", "H"), ("8", "H"), ("K", "H"), ("K", "H")], "flush house"),
+        ([("9", "H"), ("9", "D"), ("9", "C"), ("9", "S"), ("9", "H")], "five of a kind"),
+        ([("2", "H"), ("3", "H"), ("4", "H"), ("5", "H"), ("6", "H")], "straight flush"),
+        ([("8", "H"), ("8", "D"), ("8", "C"), ("8", "S"), ("K", "H")], "four of a kind"),
+        ([("8", "H"), ("8", "D"), ("8", "C"), ("K", "S"), ("K", "H")], "full house"),
+        ([("2", "H"), ("5", "H"), ("7", "H"), ("9", "H"), ("K", "H")], "flush"),
+        ([("2", "H"), ("3", "D"), ("4", "C"), ("5", "S"), ("6", "H")], "straight"),
+        ([("8", "H"), ("8", "D"), ("8", "C"), ("K", "S"), ("Q", "H")], "three of a kind"),
+        ([("8", "H"), ("8", "D"), ("K", "C"), ("K", "S"), ("A", "H")], "two pair"),
+        ([("8", "H"), ("8", "D"), ("K", "C"), ("Q", "S"), ("2", "H")], "pair"),
+        ([("A", "H"), ("K", "D"), ("9", "C"), ("6", "S"), ("3", "H")], "high card"),
+    ],
+)
+def test_best_hand_recognizes_every_standard_type(cards, expected):
+    hand = [card(rank, suit) for rank, suit in cards]
+
+    name, _, _ = bot.best_hand(hand)
+
+    assert name == expected
+
+
+def test_secret_hand_priority_precedes_existing_hands():
+    hand = (
+        [
+            card("8", suit)
+            for suit in ("H", "D", "C", "S", "H")
+        ]
+        + [card(rank, "S") for rank in ("2", "3", "4", "5", "6")]
+    )
+
+    assert bot.best_hand(hand)[0] == "five of a kind"
+
+    hand = (
+        [card("8", "H") for _ in range(3)]
+        + [card("8", "D"), card("8", "C")]
+        + [card("K", "H") for _ in range(3)]
+    )
+
+    assert bot.best_hand(hand)[0] == "flush house"
+
+    hand = (
+        [card("9", "H") for _ in range(5)]
+        + [card(rank, "S") for rank in ("2", "3", "4", "5", "6")]
+    )
+
+    assert bot.best_hand(hand)[0] == "flush five"
+
+
+def test_five_of_a_kind_also_matches_four_of_a_kind_finder():
+    hand = [card("8", suit) for suit in ("H", "D", "C", "S", "H")]
+
+    assert len(bot.find_four_of_a_kind(hand)) == 4
+    assert bot.best_hand(hand)[0] == "five of a kind"
+
+
+def test_wild_card_completes_flush_and_straight_flush():
+    flush = [
+        card("2", "H"),
+        card("5", "H"),
+        card("7", "H"),
+        card("9", "H"),
+        card("K", "D", enhancement="WILD"),
+    ]
+    straight_flush = [
+        card("2", "H"),
+        card("3", "H"),
+        card("4", "H"),
+        card("5", "H"),
+        card("6", "D", enhancement="WILD"),
+    ]
+
+    assert bot.best_hand(flush)[0] == "flush"
+    assert bot.best_hand(straight_flush)[0] == "straight flush"
+
+
+def test_four_fingers_recognizes_four_card_straights_and_flushes():
+    state = {"jokers": {"cards": [card("A", "H", key="j_four_fingers")]}}
+
+    assert bot.best_hand(
+        [card("2", "H"), card("3", "D"), card("4", "C"), card("5", "S")],
+        state,
+    )[0] == "straight"
+    assert bot.best_hand(
+        [card("2", "H"), card("5", "H"), card("7", "H"), card("9", "H")],
+        state,
+    )[0] == "flush"
+    assert bot.best_hand(
+        [card("2", "H"), card("3", "H"), card("4", "H"), card("5", "H")],
+        state,
+    )[0] == "straight flush"
+    duplicate_rank = [
+        card("2", "H"),
+        card("3", "D"),
+        card("4", "C"),
+        card("5", "S"),
+        card("5", "H"),
+    ]
+
+    assert bot.best_hand(duplicate_rank, state)[0] == "straight"
+
+
+def test_four_fingers_allows_four_suit_flush_five_and_flush_house():
+    state = {"jokers": {"cards": [card("A", "H", key="j_four_fingers")]}}
+    flush_five = [
+        card("9", "H"),
+        card("9", "H"),
+        card("9", "H"),
+        card("9", "D", enhancement="WILD"),
+        card("9", "C"),
+    ]
+    flush_house = [
+        card("8", "H"),
+        card("8", "H"),
+        card("8", "H"),
+        card("K", "H"),
+        card("K", "D"),
+    ]
+
+    assert bot.best_hand(flush_five, state)[0] == "flush five"
+    assert bot.find_flush_five(flush_five) is None
+    assert bot.find_flush_five(flush_five[:4], state) is None
+    assert len(bot.find_flush_five(flush_five, state)) == 5
+    assert bot.best_hand(flush_house, state)[0] == "flush house"
+
+
+def test_four_fingers_flush_five_requires_four_matching_suits():
+    state = {"jokers": {"cards": [card("A", "H", key="j_four_fingers")]}}
+    hand = [card("9", suit) for suit in ("H", "H", "H", "D", "C")]
+
+    assert bot.find_flush_five(hand, state) is None
+    assert bot.best_hand(hand, state)[0] == "five of a kind"
+
+    state["jokers"]["cards"].append(card("A", "H", key="j_smeared"))
+    assert set(bot.find_flush_five(hand, state)) == set(range(5))
+
+
+@pytest.mark.parametrize(
+    ("ranks", "expected"),
+    [
+        (("2", "2", "2", "3", "4", "5"), {"2", "3", "4", "5"}),
+        (("A", "A", "2", "3", "4"), {"A", "2", "3", "4"}),
+    ],
+)
+def test_four_fingers_straight_selects_one_card_per_rank(ranks, expected):
+    state = {"jokers": {"cards": [card("A", "H", key="j_four_fingers")]}}
+    hand = [card(rank, "H") for rank in ranks]
+
+    indices = bot.find_straight(hand, state)
+
+    assert len(indices) == 4
+    assert {hand[i]["value"]["rank"] for i in indices} == expected
+
+
+def test_four_fingers_straight_flush_selects_one_card_per_rank():
+    state = {"jokers": {"cards": [card("A", "H", key="j_four_fingers")]}}
+    hand = [card(rank, "H") for rank in ("A", "A", "2", "3", "4")]
+
+    indices = bot.find_straight_flush(hand, state)
+
+    assert len(indices) == 4
+    assert {hand[i]["value"]["rank"] for i in indices} == {"A", "2", "3", "4"}
+
+
+def test_four_fingers_combines_overlapping_straight_and_flush_sets():
+    state = {"jokers": {"cards": [card("A", "H", key="j_four_fingers")]}}
+    hand = [
+        card("2", "H"),
+        card("3", "H"),
+        card("4", "H"),
+        card("5", "D"),
+        card("6", "H"),
+    ]
+
+    assert set(bot.find_straight_flush(hand, state)) == set(range(5))
+    assert bot.best_hand(hand, state)[0] == "straight flush"
+    assert bot.find_straight_flush(hand) is None
+
+
+@pytest.mark.parametrize(
+    ("hand", "extra_jokers"),
+    [
+        ([card("A", "H"), card("2", "H"), card("3", "H"), card("4", "D"), card("7", "H")], []),
+        ([card("2", "H"), card("4", "H"), card("6", "H"), card("8", "D"), card("T", "H")], ["j_shortcut"]),
+        ([card("2", "H"), card("3", "H"), card("4", "S", enhancement="WILD"), card("5", "D"), card("7", "H")], []),
+        ([card("2", "H"), card("3", "D"), card("4", "H"), card("5", "S"), card("7", "D")], ["j_smeared"]),
+    ],
+)
+def test_four_fingers_combines_subsets_with_special_rules(hand, extra_jokers):
+    state = {
+        "jokers": {
+            "cards": [
+                card("A", "H", key=key)
+                for key in ["j_four_fingers", *extra_jokers]
+            ],
+        },
+    }
+
+    assert set(bot.find_straight_flush(hand, state)) == set(range(5))
+    assert set(bot.straight_flush_draw(hand, state)) == set(range(5))
+
+
+def test_four_fingers_does_not_combine_sets_requiring_more_than_five_cards():
+    state = {"jokers": {"cards": [card("A", "H", key="j_four_fingers")]}}
+    hand = [
+        card("2", "C"),
+        card("3", "D"),
+        card("4", "C"),
+        card("5", "D"),
+        card("8", "H"),
+        card("J", "H"),
+        card("K", "H"),
+        card("A", "H"),
+    ]
+
+    assert bot.find_straight(hand, state)
+    assert bot.find_flush(hand, state)
+    assert bot.find_straight_flush(hand, state) is None
+
+
+def test_four_fingers_and_shortcut_apply_to_straight_draws():
+    state = {
+        "jokers": {
+            "cards": [
+                card("A", "H", key="j_four_fingers"),
+                card("A", "H", key="j_shortcut"),
+            ],
+        },
+    }
+    hand = [
+        card("2", "H"),
+        card("4", "H"),
+        card("6", "H"),
+        card("8", "D"),
+        card("K", "S"),
+    ]
+
+    assert set(bot.straight_draw(hand, 4, state)) == {0, 1, 2, 3}
+    assert set(bot.straight_flush_draw(hand, state)) == {0, 1, 2, 3}
+
+
+def test_four_fingers_straight_flush_draw_combines_overlapping_sets():
+    state = {"jokers": {"cards": [card("A", "H", key="j_four_fingers")]}}
+    hand = [
+        card("2", "H"),
+        card("3", "H"),
+        card("4", "H"),
+        card("5", "D"),
+        card("6", "H"),
+    ]
+
+    draw = bot.straight_flush_draw(hand, state)
+
+    assert set(draw) == set(range(5))
+    assert bot.joker_target_keep(hand, ("hand", "straight flush"), state) == set(draw)
+
+
+def test_four_fingers_straight_flush_draw_does_not_keep_incompatible_sets():
+    state = {"jokers": {"cards": [card("A", "H", key="j_four_fingers")]}}
+    hand = [
+        card("2", "C"),
+        card("3", "D"),
+        card("4", "C"),
+        card("5", "D"),
+        card("8", "H"),
+        card("J", "H"),
+        card("K", "H"),
+        card("A", "H"),
+    ]
+
+    draw = bot.straight_flush_draw(hand, state)
+    held = [hand[i] for i in draw]
+
+    assert len(draw) <= 4
+    assert any(
+        bot.find_straight_flush(held + [card(rank, suit)], state)
+        for rank in bot.RANKS
+        for suit in "HDCS"
+    )
+
+
+def test_four_fingers_straight_flush_draw_uses_wild_and_smeared_suits():
+    state = {
+        "jokers": {
+            "cards": [
+                card("A", "H", key="j_four_fingers"),
+                card("A", "H", key="j_smeared"),
+            ],
+        },
+    }
+    hand = [
+        card("A", "H"),
+        card("2", "D"),
+        card("3", "S", enhancement="WILD"),
+        card("K", "C"),
+    ]
+
+    assert set(bot.straight_flush_draw(hand, state)) == {0, 1, 2}
+
+
+def test_shortcut_allows_one_rank_gaps_without_wrapping_ace():
+    state = {"jokers": {"cards": [card("A", "H", key="j_shortcut")]}}
+    hand = [
+        card("2", "H"),
+        card("4", "D"),
+        card("5", "C"),
+        card("7", "S"),
+        card("9", "H"),
+    ]
+    wrapping = [
+        card("K", "H"),
+        card("A", "D"),
+        card("2", "C"),
+        card("3", "S"),
+        card("4", "H"),
+    ]
+
+    assert bot.best_hand(hand, state)[0] == "straight"
+    assert bot.best_hand(wrapping, state)[0] == "high card"
+
+
+def test_smeared_joker_groups_suits_for_flush_hands():
+    state = {"jokers": {"cards": [card("A", "H", key="j_smeared")]}}
+    flush = [
+        card("2", "H"),
+        card("5", "D"),
+        card("7", "H"),
+        card("9", "D"),
+        card("K", "H"),
+    ]
+    straight_flush = [
+        card("2", "H"),
+        card("3", "D"),
+        card("4", "H"),
+        card("5", "D"),
+        card("6", "H"),
+    ]
+    flush_house = [
+        card("8", "H"),
+        card("8", "D"),
+        card("8", "H"),
+        card("K", "D"),
+        card("K", "H"),
+    ]
+    flush_five = [
+        card("9", suit)
+        for suit in ("H", "D", "H", "D", "H")
+    ]
+
+    assert bot.best_hand(flush, state)[0] == "flush"
+    assert bot.best_hand(straight_flush, state)[0] == "straight flush"
+    assert bot.best_hand(flush_house, state)[0] == "flush house"
+    assert bot.best_hand(flush_five, state)[0] == "flush five"
+
+
+def test_debuffed_four_fingers_does_not_change_hand_size():
+    state = {
+        "jokers": {
+            "cards": [card("A", "H", key="j_four_fingers", debuffed=True)],
+        },
+    }
+    hand = [card("2", "H"), card("3", "D"), card("4", "C"), card("5", "S")]
+
+    assert bot.best_hand(hand, state)[0] == "high card"
+
+
+def test_wild_card_counts_for_suit_joker_targets():
+    hand = [
+        card("2", "H"),
+        card("5", "H"),
+        card("K", "D", enhancement="WILD"),
+        card("9", "S"),
+    ]
+    state = {"jokers": {"cards": [{"key": "j_lusty_joker"}]}}
+
+    assert bot.joker_hand_target(hand, state) == ("suit", "H")
+    assert bot.joker_target_keep(hand, ("suit", "H")) == {0, 1, 2}
+
+
+def test_debuffed_suit_joker_does_not_change_card_target():
+    hand = [card("2", "H"), card("5", "H"), card("9", "H")]
+    state = {
+        "jokers": {
+            "cards": [
+                card("A", "H", key="j_lusty_joker", debuffed=True),
+            ],
+        },
+    }
+
+    assert bot.joker_hand_target(hand, state) is None
+
+
+def test_debuffed_wild_keeps_its_original_suit():
+    hand = [
+        card("2", "H"),
+        card("5", "H"),
+        card("7", "H"),
+        card("9", "H"),
+        card("K", "D", enhancement="WILD", debuffed=True),
+    ]
+
+    assert bot.best_hand(hand)[0] == "high card"
+
+
+def test_stone_card_does_not_count_as_rank_or_suit():
+    hand = [
+        card("2", "H"),
+        card("5", "H"),
+        card("7", "H"),
+        card("9", "H"),
+        {
+            "value": {"effect": "Stone Card"},
+            "modifier": {"enhancement": "STONE"},
+            "state": {"debuff": False},
+        },
+    ]
+
+    assert bot.best_hand(hand)[0] == "high card"
+
+
+@pytest.mark.parametrize("debuffed", [False, True])
+def test_decide_plays_scoring_stone_cards_with_their_hand(debuffed):
+    hand = [
+        card("K", "H"),
+        card("2", "D", enhancement="STONE", debuffed=debuffed),
+        card("3", "C"),
+        card("5", "S"),
+        card("7", "H"),
+    ]
+
+    play, _ = bot.decide(hand, {"round": {"discards_left": 1}})
+
+    assert 1 in play
+
+
 def test_decide_plays_made_flush_without_discarding():
     hand = [
         card("2", "H"),
@@ -76,6 +532,331 @@ def test_decide_discards_low_cards_from_weak_hand():
 
     assert play == [4]
     assert discard == [0, 1]
+
+
+def test_decide_plays_when_levelled_hand_reaches_blind():
+    hand = [
+        card("2", "C"),
+        card("4", "D"),
+        card("7", "H"),
+        card("9", "S"),
+        card("K", "H"),
+    ]
+    state = {
+        "hands": {"High Card": {"level": 4, "chips": 10, "mult": 5}},
+        "blinds": [{"status": "CURRENT", "score": 110}],
+        "round": {"chips": 10, "hands_left": 2, "discards_left": 1},
+    }
+
+    play, discard = bot.decide(hand, state)
+
+    assert play == [4]
+    assert discard == []
+
+
+def test_decide_selects_modifier_boosted_hand_that_reaches_blind():
+    hand = [
+        card("2", "H", edition="POLYCHROME"),
+        card("2", "D", edition="POLYCHROME"),
+        card("3", "H"),
+        card("3", "D"),
+        card("4", "H"),
+        card("4", "D"),
+    ]
+    state = {
+        "hands": {"Two Pair": {"level": 1, "chips": 100, "mult": 10}},
+        "blinds": [{"status": "CURRENT", "score": 2000}],
+        "round": {"chips": 0, "hands_left": 2, "discards_left": 1},
+    }
+
+    play, discard = bot.decide(hand, state)
+
+    assert set(play) == {0, 1, 4, 5}
+    assert discard == []
+
+
+def test_best_scoring_play_accounts_for_supported_joker_effects():
+    hand = [
+        card("2", "H", edition="POLYCHROME"),
+        card("2", "D", edition="POLYCHROME"),
+        card("3", "H"),
+        card("3", "D"),
+        card("4", "H"),
+        card("4", "D"),
+    ]
+    state = {
+        "hands": {"Two Pair": {"level": 1, "chips": 100, "mult": 10}},
+        "blinds": [{"status": "CURRENT", "score": 2000}],
+        "round": {"chips": 0, "hands_left": 2, "discards_left": 1},
+        "jokers": {"cards": [{"key": "j_joker"}]},
+    }
+
+    name, play, made = bot.best_scoring_play(
+        hand,
+        "two pair",
+        [4, 5, 2, 3],
+        False,
+        state,
+    )
+
+    assert name == "two pair"
+    assert play == [4, 5, 0, 1]
+    assert not made
+
+
+def test_decide_plays_lower_priority_hand_when_only_it_reaches_blind():
+    hand = [
+        card("2", "C"),
+        card("3", "D"),
+        card("4", "H"),
+        card("5", "S"),
+        card("6", "C"),
+    ]
+    state = {
+        "hands": {
+            "Straight": {"level": 1, "chips": 0, "mult": 1},
+            "High Card": {"level": 5, "chips": 100, "mult": 10},
+        },
+        "blinds": [{"status": "CURRENT", "score": 500}],
+        "round": {"chips": 0, "hands_left": 2, "discards_left": 1},
+    }
+
+    play, discard = bot.decide(hand, state)
+
+    assert play == [4]
+    assert discard == []
+
+
+def test_decide_keeps_documented_priority_when_multiple_hands_reach_blind():
+    hand = [
+        card("2", "C"),
+        card("3", "D"),
+        card("4", "H"),
+        card("5", "S"),
+        card("6", "C"),
+    ]
+    state = {
+        "hands": {
+            "Straight": {"level": 1, "chips": 100, "mult": 10},
+            "High Card": {"level": 5, "chips": 1000, "mult": 10},
+        },
+        "blinds": [{"status": "CURRENT", "score": 500}],
+        "round": {"chips": 0, "hands_left": 2, "discards_left": 1},
+    }
+
+    play, discard = bot.decide(hand, state)
+
+    assert set(play) == set(range(5))
+    assert discard == []
+
+
+def test_decide_draws_when_current_hand_cannot_reach_blind():
+    hand = [
+        card("2", "C"),
+        card("4", "D"),
+        card("7", "H"),
+        card("9", "S"),
+        card("K", "H"),
+    ]
+    state = {
+        "hands": {"High Card": {"level": 1, "chips": 5, "mult": 1}},
+        "blinds": [{"status": "CURRENT", "score": 106}],
+        "round": {"chips": 90, "hands_left": 2, "discards_left": 1},
+    }
+
+    play, discard = bot.decide(hand, state)
+
+    assert play == [4]
+    assert discard == [0, 1]
+
+
+def test_decide_plays_instead_of_drawing_without_discards():
+    hand = [
+        card("2", "C"),
+        card("4", "D"),
+        card("7", "H"),
+        card("9", "S"),
+        card("K", "H"),
+    ]
+    state = {
+        "hands": {"High Card": {"level": 1, "chips": 5, "mult": 1}},
+        "blinds": [{"status": "CURRENT", "score": 500}],
+        "round": {"chips": 0, "hands_left": 2, "discards_left": 0},
+    }
+
+    play, discard = bot.decide(hand, state)
+
+    assert len(play) == 5
+    assert discard == []
+
+
+def test_decide_uses_last_discard_before_final_hand():
+    hand = [
+        card("2", "C"),
+        card("4", "D"),
+        card("7", "H"),
+        card("9", "S"),
+        card("K", "H"),
+    ]
+    state = {
+        "hands": {"High Card": {"level": 1, "chips": 5, "mult": 1}},
+        "blinds": [{"status": "CURRENT", "score": 500}],
+        "round": {"chips": 0, "hands_left": 1, "discards_left": 1},
+    }
+
+    play, discard = bot.decide(hand, state)
+
+    assert play == [4]
+    assert discard == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ("playing_modifiers", "held_modifiers", "expected"),
+    [
+        ({"enhancement": "BONUS"}, {}, 92),
+        ({"enhancement": "MULT"}, {}, 96),
+        ({"enhancement": "GLASS"}, {}, 64),
+        ({"enhancement": "LUCKY"}, {}, 96),
+        ({"enhancement": "GOLD"}, {}, 32),
+        ({"edition": "FOIL"}, {}, 132),
+        ({"edition": "HOLO"}, {}, 192),
+        ({"edition": "POLYCHROME"}, {}, 48),
+        ({"edition": "NEGATIVE"}, {}, 32),
+        ({"seal": "RED"}, {}, 54),
+        ({"seal": "GOLD"}, {}, 32),
+        ({"seal": "BLUE"}, {}, 32),
+        ({"seal": "PURPLE"}, {}, 32),
+        ({}, {"enhancement": "STEEL"}, 48),
+    ],
+)
+def test_estimated_hand_score_uses_playing_card_modifiers(
+    playing_modifiers,
+    held_modifiers,
+    expected,
+):
+    hand = [
+        card("A", "H", **playing_modifiers),
+        card("2", "D", **held_modifiers),
+    ]
+    state = {
+        "hands": {"High Card": {"level": 2, "chips": 5, "mult": 2}},
+        "blinds": [{"status": "CURRENT", "score": 1000}],
+        "round": {"chips": 0, "hands_left": 2, "discards_left": 1},
+    }
+
+    assert bot.estimated_hand_score(hand, "high card", [0], state) == expected
+
+
+@pytest.mark.parametrize(("stone_debuffed", "expected"), [(False, 132), (True, 32)])
+def test_estimated_hand_score_respects_stone_card_debuff(stone_debuffed, expected):
+    hand = [
+        card("A", "H"),
+        card("2", "D", enhancement="STONE", debuffed=stone_debuffed),
+        card("K", "S", enhancement="BONUS", edition="FOIL", debuffed=True),
+    ]
+    state = {
+        "hands": {"High Card": {"level": 2, "chips": 5, "mult": 2}},
+        "blinds": [{"status": "CURRENT", "score": 1000}],
+        "round": {"chips": 0, "hands_left": 2, "discards_left": 1},
+    }
+
+    assert bot.estimated_hand_score(hand, "high card", [0, 1, 2], state) == expected
+
+
+def test_lucky_expected_mult_does_not_count_as_guaranteed_blind_score():
+    hand = [
+        card("A", "H", enhancement="LUCKY"),
+        card("K", "D"),
+        card("Q", "C"),
+        card("9", "S"),
+        card("2", "H"),
+    ]
+    state = {
+        "hands": {"High Card": {"level": 1, "chips": 0, "mult": 1}},
+        "blinds": [{"status": "CURRENT", "score": 50}],
+        "round": {"chips": 0, "hands_left": 2, "discards_left": 1},
+    }
+
+    assert bot.estimated_hand_score(hand, "high card", [0], state) == 55
+    assert not bot.blind_is_reached(hand, "high card", [0], state)
+    _, discard = bot.decide(hand, state)
+    assert discard
+
+
+def test_estimated_hand_score_includes_supported_joker_mult():
+    hand = [card("2", "H"), card("2", "D")]
+    state = {
+        "hands": {"Pair": {"level": 1, "chips": 0, "mult": 1}},
+        "blinds": [{"status": "CURRENT", "score": 1000}],
+        "round": {"chips": 0},
+        "jokers": {"cards": [card("A", "H", key="j_jolly")]},
+    }
+
+    assert bot.estimated_hand_score(hand, "pair", [0, 1], state) == 36
+
+
+def test_mad_joker_requires_two_distinct_pair_ranks():
+    state = {
+        "hands": {
+            "Full House": {"level": 1, "chips": 0, "mult": 1},
+            "Two Pair": {"level": 1, "chips": 0, "mult": 1},
+        },
+        "blinds": [{"status": "CURRENT", "score": 1000}],
+        "round": {"chips": 0},
+        "jokers": {"cards": [card("A", "H", key="j_mad")]},
+    }
+    full_house = [
+        card("8", "H"),
+        card("8", "D"),
+        card("8", "C"),
+        card("K", "S"),
+        card("K", "H"),
+    ]
+    two_pair = [
+        card("8", "H"),
+        card("8", "D"),
+        card("K", "S"),
+        card("K", "H"),
+    ]
+
+    assert bot.estimated_hand_score(
+        full_house, "full house", list(range(5)), state
+    ) == 44
+    assert bot.estimated_hand_score(
+        two_pair, "two pair", list(range(4)), state
+    ) == 396
+
+
+def test_estimated_hand_score_declines_unmodeled_joker_effects():
+    hand = [card("A", "H")]
+    state = {
+        "hands": {"High Card": {"level": 1, "chips": 0, "mult": 1}},
+        "blinds": [{"status": "CURRENT", "score": 1000}],
+        "round": {"chips": 0},
+        "jokers": {"cards": [card("A", "H", key="j_lusty_joker")]},
+    }
+
+    assert bot.estimated_hand_score(hand, "high card", [0], state) is None
+
+
+def test_discard_prioritizes_purple_seal_and_preserves_scoring_modifiers():
+    hand = [
+        card("A", "H"),
+        card("A", "D"),
+        card("2", "C", seal="GOLD"),
+        card("3", "C", seal="PURPLE"),
+        card("4", "C"),
+        card("5", "C"),
+        card("6", "C"),
+        card("7", "C"),
+        card("2", "S", enhancement="STONE", debuffed=True),
+    ]
+
+    discard = bot.junk_cards(hand, {0, 1})
+
+    assert discard[0] == 3
+    assert 2 not in discard
+    assert 8 not in discard
 
 
 def test_joker_replacement_requires_a_quality_improvement():
@@ -290,6 +1071,7 @@ def test_play_hand_rejects_missing_hand_instead_of_polling(monkeypatch):
 
 def test_planet_use_reports_no_progress(monkeypatch):
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {
             "cards": [{"set": "PLANET", "key": "c_mars"}],
         },
@@ -535,6 +1317,7 @@ def test_targeted_consumable_use_uses_cards_argument(monkeypatch):
     calls = []
     monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_magician", "set": "TAROT"}]},
         "hand": {"cards": [card("A", "H"), card("K", "H")]},
     }
@@ -548,6 +1331,7 @@ def test_untargeted_consumable_use_does_not_add_cards(monkeypatch):
     calls = []
     monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {
             "cards": [{"key": "c_fool", "set": "TAROT"}],
             "count": 1,
@@ -620,6 +1404,7 @@ def test_unsupported_consumable_is_not_sent(monkeypatch):
     calls = []
     monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_unknown", "set": "TAROT"}]},
         "hand": {"cards": [card("A", "H")]},
     }
@@ -632,6 +1417,7 @@ def test_three_target_consumable_use_uses_three_cards(monkeypatch):
     calls = []
     monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_star", "set": "TAROT"}]},
         "hand": {"cards": [card("A", "H"), card("K", "H"), card("Q", "H")]},
     }
@@ -698,6 +1484,7 @@ def test_up_to_target_consumable_uses_available_cards(monkeypatch):
     calls = []
     monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_strength", "set": "TAROT"}]},
         "hand": {"cards": [card("A", "H"), card("K", "H")]},
     }
@@ -737,6 +1524,7 @@ def test_ankh_is_used_without_cards_when_preconditions_are_met(monkeypatch):
     calls = []
     monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
         "jokers": {"cards": [card("A", "H", key="j_joker")], "count": 1, "limit": 5},
         "hand": {"cards": [card("A", "H")]},
@@ -751,6 +1539,7 @@ def test_hex_is_used_without_cards_when_preconditions_are_met(monkeypatch):
     calls = []
     monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_hex", "set": "SPECTRAL"}]},
         "jokers": {"cards": [card("A", "H", key="j_joker")], "count": 1, "limit": 5},
         "hand": {"cards": [card("A", "H")]},
@@ -765,6 +1554,7 @@ def test_ankh_is_not_used_without_jokers(monkeypatch):
     calls = []
     monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
         "jokers": {"cards": [], "count": 0, "limit": 5},
         "hand": {"cards": [card("A", "H")]},
@@ -779,6 +1569,7 @@ def test_ankh_is_used_with_joker_when_slots_are_full(monkeypatch):
     calls = []
     monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
         "jokers": {
             "cards": [card("A", "H", key=f"j_{index}") for index in range(5)],
@@ -797,6 +1588,7 @@ def test_hex_is_not_used_when_all_jokers_have_editions(monkeypatch):
     calls = []
     monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
     state = {
+        "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_hex", "set": "SPECTRAL"}]},
         "jokers": {
             "cards": [card("A", "H", key="j_joker", edition="POLYCHROME")],

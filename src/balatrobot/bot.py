@@ -14,6 +14,7 @@ import random
 import time
 from collections import Counter
 from datetime import datetime
+from itertools import combinations
 from pathlib import Path
 
 import requests
@@ -135,16 +136,84 @@ def card_field_maps(card, field):
     return []
 
 
+def valid_rank(rank):
+    return isinstance(rank, str) and rank in RANKS
+
+
 def rank_value(rank):
-    return RANKS.index(rank)
+    return RANKS.index(rank) if valid_rank(rank) else -1
 
 
 def card_ranks(hand):
-    return [card["value"]["rank"] for card in hand]
+    return [
+        card.get("value", {}).get("rank")
+        if card_modifier(card, "enhancement") != "STONE"
+        else None
+        for card in hand
+    ]
 
 
 def card_suits(hand):
-    return [card["value"]["suit"] for card in hand]
+    return [
+        card.get("value", {}).get("suit")
+        if card_modifier(card, "enhancement") != "STONE"
+        else None
+        for card in hand
+    ]
+
+
+def card_modifier(card, name):
+    for modifier in card_field_maps(card, "modifier"):
+        if name in modifier:
+            return modifier[name]
+    return None
+
+
+def card_is_debuffed(card):
+    for state in card_field_maps(card, "state"):
+        if state.get("debuff"):
+            return True
+    return False
+
+
+def has_active_joker(state, key):
+    jokers = state.get("jokers", {}) if isinstance(state, dict) else {}
+    cards = jokers.get("cards", []) if isinstance(jokers, dict) else []
+    return any(
+        card.get("key") == key and not card_is_debuffed(card)
+        for card in cards
+    )
+
+
+def card_is_wild(card):
+    return (
+        card_modifier(card, "enhancement") == "WILD"
+        and not card_is_debuffed(card)
+    )
+
+
+def card_matches_suit(card, suit, state=None):
+    if card_modifier(card, "enhancement") == "STONE":
+        return False
+    card_suit = card.get("value", {}).get("suit")
+    if card_suit == suit or card_is_wild(card):
+        return True
+    if not has_active_joker(state, "j_smeared"):
+        return False
+    return (
+        card_suit in {"H", "D"} and suit in {"H", "D"}
+    ) or (
+        card_suit in {"S", "C"} and suit in {"S", "C"}
+    )
+
+
+def card_rank_chips(card):
+    rank = card_ranks([card])[0]
+    if rank is None:
+        return 0
+    if rank == "A":
+        return 11
+    return min(rank_value(rank) + 2, 10)
 
 
 def indices_of(values, target):
@@ -153,103 +222,192 @@ def indices_of(values, target):
 
 def sorted_by_rank(hand, indices):
     ranks = card_ranks(hand)
-    return sorted(indices, key=lambda i: rank_value(ranks[i]), reverse=True)
+    return sorted(
+        indices,
+        key=lambda i: (
+            rank_value(ranks[i]),
+            card_rank_chips(hand[i]),
+        ),
+        reverse=True,
+    )
 
 
-def straight_windows():
-    values = list(range(len(RANKS)))
-    windows = [values[i:i + HAND_SIZE] for i in range(len(values) - HAND_SIZE + 1)]
-    ace_low = [values[-1]] + values[:HAND_SIZE - 1]
-    return windows[::-1] + [ace_low]
+def straight_windows(state=None):
+    length = 4 if has_active_joker(state, "j_four_fingers") else HAND_SIZE
+    max_gap = 2 if has_active_joker(state, "j_shortcut") else 1
+    windows = [
+        list(values)
+        for values in combinations(range(len(RANKS)), length)
+        if all(
+            1 <= right - left <= max_gap
+            for left, right in zip(values, values[1:])
+        )
+    ]
+    windows.sort(key=lambda values: values[-1], reverse=True)
+    ace_low_limit = max_gap * (length - 1) - 1
+    for low_values in combinations(range(ace_low_limit + 1), length - 1):
+        values = (-1, *low_values)
+        if all(
+            1 <= right - left <= max_gap
+            for left, right in zip(values, values[1:])
+        ):
+            windows.append([len(RANKS) - 1, *low_values])
+    return windows
 
 
-def find_straight_in(hand, indices):
+def find_straight_in(hand, indices, state=None):
     ranks = card_ranks(hand)
-    first_index = {}
+    rank_indices = {}
     for i in indices:
-        first_index.setdefault(rank_value(ranks[i]), i)
-    for window in straight_windows():
-        if all(value in first_index for value in window):
-            return [first_index[value] for value in window]
+        if valid_rank(ranks[i]):
+            rank_indices.setdefault(rank_value(ranks[i]), []).append(i)
+    for window in straight_windows(state):
+        if all(value in rank_indices for value in window):
+            return [rank_indices[value][0] for value in window]
     return None
 
 
-def find_flush(hand):
-    suits = card_suits(hand)
-    for suit, count in Counter(suits).items():
+def find_flush(hand, state=None):
+    required = 4 if has_active_joker(state, "j_four_fingers") else HAND_SIZE
+    for suit in "HDCS":
+        matches = [
+            i for i, card in enumerate(hand)
+            if card_matches_suit(card, suit, state)
+        ]
+        if len(matches) >= required:
+            return sorted_by_rank(hand, matches)[:required]
+    return None
+
+
+def find_straight_flush(hand, state=None):
+    required = 4 if has_active_joker(state, "j_four_fingers") else HAND_SIZE
+    for size in range(required, min(HAND_SIZE, len(hand)) + 1):
+        for selected in combinations(range(len(hand)), size):
+            straight = find_straight_in(hand, selected, state)
+            if not straight:
+                continue
+            for suit in "HDCS":
+                suited = [
+                    i for i in selected
+                    if card_matches_suit(hand[i], suit, state)
+                ]
+                if len(suited) >= required:
+                    return list(selected)
+    return None
+
+
+def find_flush_five(hand, state=None):
+    ranks, groups = rank_groups(hand)
+    required = 4 if has_active_joker(state, "j_four_fingers") else HAND_SIZE
+    for rank, count in groups:
+        if count < HAND_SIZE:
+            continue
+        indices = indices_of(ranks, rank)
+        for selected in combinations(indices, HAND_SIZE):
+            if any(
+                sum(card_matches_suit(hand[i], suit, state) for i in selected) >= required
+                for suit in "HDCS"
+            ):
+                return list(selected)
+    return None
+
+
+def find_flush_house(hand, state=None):
+    ranks, groups = rank_groups(hand)
+    triples = [rank for rank, count in groups if count >= 3]
+    pairs = [rank for rank, count in groups if count >= 2]
+    required = 4 if has_active_joker(state, "j_four_fingers") else HAND_SIZE
+    for triple in triples:
+        for pair in pairs:
+            if triple == pair:
+                continue
+            triple_indices = indices_of(ranks, triple)
+            pair_indices = indices_of(ranks, pair)
+            for selected_triple in combinations(triple_indices, 3):
+                for selected_pair in combinations(pair_indices, 2):
+                    selected = selected_triple + selected_pair
+                    if any(
+                        sum(
+                            card_matches_suit(hand[i], suit, state)
+                            for i in selected
+                        ) >= required
+                        for suit in "HDCS"
+                    ):
+                        return list(selected)
+    return None
+
+
+def find_five_of_a_kind(hand, state=None):
+    ranks, groups = rank_groups(hand)
+    for rank, count in groups:
         if count >= HAND_SIZE:
-            return sorted_by_rank(hand, indices_of(suits, suit))[:HAND_SIZE]
+            return indices_of(ranks, rank)[:HAND_SIZE]
     return None
 
 
-def find_straight_flush(hand):
-    suits = card_suits(hand)
-    for suit, count in Counter(suits).items():
-        if count >= HAND_SIZE:
-            found = find_straight_in(hand, indices_of(suits, suit))
-            if found:
-                return found
-    return None
-
-
-def find_straight(hand):
-    return find_straight_in(hand, range(len(hand)))
+def find_straight(hand, state=None):
+    return find_straight_in(hand, range(len(hand)), state)
 
 
 def rank_groups(hand):
     ranks = card_ranks(hand)
-    if not ranks:
+    ranked_cards = [rank for rank in ranks if valid_rank(rank)]
+    if not ranked_cards:
         return [], []
     groups = sorted(
-        Counter(ranks).items(),
+        Counter(ranked_cards).items(),
         key=lambda item: (item[1], rank_value(item[0])),
         reverse=True,
     )
     return ranks, groups
 
 
-def find_four_of_a_kind(hand):
+def find_four_of_a_kind(hand, state=None):
     ranks, groups = rank_groups(hand)
-    if groups and groups[0][1] >= 4:
-        return indices_of(ranks, groups[0][0])[:4]
+    for rank, count in groups:
+        if count >= 4:
+            return indices_of(ranks, rank)[:4]
     return None
 
 
-def find_full_house(hand):
+def find_full_house(hand, state=None):
     ranks, groups = rank_groups(hand)
     if groups and groups[0][1] >= 3 and len(groups) > 1 and groups[1][1] >= 2:
         return indices_of(ranks, groups[0][0])[:3] + indices_of(ranks, groups[1][0])[:2]
     return None
 
 
-def find_three_of_a_kind(hand):
+def find_three_of_a_kind(hand, state=None):
     ranks, groups = rank_groups(hand)
     if groups and groups[0][1] >= 3:
         return indices_of(ranks, groups[0][0])[:3]
     return None
 
 
-def find_two_pair(hand):
+def find_two_pair(hand, state=None):
     ranks, groups = rank_groups(hand)
     if groups and groups[0][1] >= 2 and len(groups) > 1 and groups[1][1] >= 2:
         return indices_of(ranks, groups[0][0])[:2] + indices_of(ranks, groups[1][0])[:2]
     return None
 
 
-def find_pair(hand):
+def find_pair(hand, state=None):
     ranks, groups = rank_groups(hand)
     if groups and groups[0][1] >= 2:
         return indices_of(ranks, groups[0][0])[:2]
     return None
 
 
-def find_high_card(hand):
+def find_high_card(hand, state=None):
     if not hand:
         return []
     return sorted_by_rank(hand, range(len(hand)))[:1]
 
 
 HAND_FINDERS = [
+    ("flush five", find_flush_five, True),
+    ("flush house", find_flush_house, True),
+    ("five of a kind", find_five_of_a_kind, True),
     ("straight flush", find_straight_flush, True),
     ("four of a kind", find_four_of_a_kind, True),
     ("full house", find_full_house, True),
@@ -287,66 +445,334 @@ TARGET_HAND_FINDERS = {
 }
 
 
-def best_hand(hand):
+def best_hand(hand, state=None):
     for name, finder, is_made in HAND_FINDERS:
-        found = finder(hand)
+        found = finder(hand, state)
         if found:
             return name, found, is_made
-    return "high card", find_high_card(hand), False
+    return "high card", find_high_card(hand, state), False
 
 
-def suit_draw(hand, size):
-    suits = card_suits(hand)
-    for suit, count in Counter(suits).items():
-        if count == size:
-            return indices_of(suits, suit)
+def add_scoring_stones(hand, play):
+    stones = [
+        i for i, card in enumerate(hand)
+        if card_modifier(card, "enhancement") == "STONE" and i not in play
+    ]
+    return play + stones[:max(0, HAND_SIZE - len(play))]
+
+
+def normalized_hand_name(name):
+    return " ".join(
+        str(name).replace("_", " ").replace("-", " ").lower().split()
+    )
+
+
+def hand_level_info(state, hand_name):
+    hands = state.get("hands")
+    if not isinstance(hands, dict):
+        return None
+    expected = normalized_hand_name(hand_name)
+    for name, info in hands.items():
+        if normalized_hand_name(name) != expected or not isinstance(info, dict):
+            continue
+        chips = info.get("chips")
+        mult = info.get("mult")
+        if isinstance(chips, (int, float)) and isinstance(mult, (int, float)):
+            return chips, mult
     return None
 
 
-def straight_draw(hand, size):
+def current_blind_score(state):
+    blinds = state.get("blinds", {})
+    if isinstance(blinds, dict):
+        entries = blinds.values()
+    elif isinstance(blinds, list):
+        entries = blinds
+    else:
+        return None
+    for blind in entries:
+        if not isinstance(blind, dict):
+            continue
+        score = blind.get("score")
+        if (
+            str(blind.get("status", "")).upper() == "CURRENT"
+            and isinstance(score, (int, float))
+        ):
+            return score
+    return None
+
+
+def supported_scoring_joker(card):
+    key = card.get("key")
+    return (
+        key == "j_joker"
+        or key in HAND_JOKER_TARGETS
+        or key in {"j_four_fingers", "j_shortcut", "j_smeared"}
+    )
+
+
+def hand_score_estimates(hand, hand_name, play, state):
+    level = hand_level_info(state, hand_name)
+    if level is None:
+        return None
+    jokers = state.get("jokers", {})
+    joker_cards = jokers.get("cards", []) if isinstance(jokers, dict) else []
+    active_jokers = [
+        card for card in joker_cards if not card_is_debuffed(card)
+    ]
+    if any(not supported_scoring_joker(card) for card in active_jokers):
+        return None
+    base_chips, base_mult = level
+    played = set(play)
+    chips = base_chips
+    mult = base_mult
+    xmult = 1
+    lucky_mult = 0
+    played_cards = [hand[index] for index in played]
+    for index, card in enumerate(hand):
+        if index in played:
+            enhancement = card_modifier(card, "enhancement")
+            if card_is_debuffed(card):
+                continue
+            edition = card_modifier(card, "edition")
+            repeat = 2 if card_modifier(card, "seal") == "RED" else 1
+            card_chips = card_rank_chips(card)
+            if enhancement == "STONE":
+                card_chips = 50
+            elif enhancement == "BONUS":
+                card_chips += 30
+            if edition == "FOIL":
+                card_chips += 50
+            chips += card_chips * repeat
+            card_mult = 4 if enhancement == "MULT" else 0
+            if enhancement == "LUCKY":
+                lucky_mult += 4 * repeat
+            if edition == "HOLO":
+                card_mult += 10
+            mult += card_mult * repeat
+            card_xmult = 1
+            if enhancement == "GLASS":
+                card_xmult *= 2
+            if edition == "POLYCHROME":
+                card_xmult *= 1.5
+            xmult *= card_xmult ** repeat
+        elif (
+            not card_is_debuffed(card)
+            and card_modifier(card, "enhancement") == "STEEL"
+        ):
+            xmult *= 1.5
+    if any(card.get("key") == "j_joker" for card in active_jokers):
+        mult += 4 * sum(
+            card.get("key") == "j_joker" for card in active_jokers
+        )
+    joker_mults = {
+        "j_jolly": 8,
+        "j_zany": 12,
+        "j_mad": 10,
+        "j_crazy": 12,
+        "j_droll": 10,
+    }
+    for card in active_jokers:
+        key = card.get("key")
+        target = HAND_JOKER_TARGETS.get(key)
+        if key == "j_mad":
+            _, groups = rank_groups(played_cards)
+            matches = sum(count == 2 for _, count in groups) >= 2
+        else:
+            matches = (
+                target in TARGET_HAND_FINDERS
+                and TARGET_HAND_FINDERS[target](played_cards, state)
+            )
+        if key in joker_mults and matches:
+            mult += joker_mults[key]
+    blind_score = current_blind_score(state)
+    round_state = state.get("round", {})
+    round_chips = round_state.get("chips") if isinstance(round_state, dict) else None
+    if blind_score is None or not isinstance(round_chips, (int, float)):
+        return None
+    guaranteed_score = chips * mult * xmult + round_chips
+    expected_score = chips * (mult + lucky_mult) * xmult + round_chips
+    return guaranteed_score, expected_score
+
+
+def estimated_hand_score(hand, hand_name, play, state):
+    estimates = hand_score_estimates(hand, hand_name, play, state)
+    return estimates[1] if estimates is not None else None
+
+
+def best_scoring_play(hand, hand_name, current_play, current_is_made, state):
+    round_state = state.get("round", {})
+    if (
+        hand_level_info(state, hand_name) is None
+        or current_blind_score(state) is None
+        or not isinstance(round_state, dict)
+        or not isinstance(round_state.get("chips"), (int, float))
+    ):
+        return hand_name, current_play, current_is_made
+    hand_priority = {
+        name: index for index, (name, _, _) in enumerate(HAND_FINDERS)
+    }
+    choices = {
+        hand_name: (
+            current_play,
+            current_is_made,
+            hand_score_estimates(hand, hand_name, current_play, state),
+        )
+    }
+    if choices[hand_name][2] is None:
+        return hand_name, current_play, current_is_made
+    for size in range(1, min(HAND_SIZE, len(hand)) + 1):
+        for indices in combinations(range(len(hand)), size):
+            subset = [hand[i] for i in indices]
+            candidate_name, candidate_play, is_made = best_hand(subset, state)
+            mapped_play = [indices[i] for i in candidate_play]
+            score = hand_score_estimates(
+                hand, candidate_name, mapped_play, state
+            )
+            previous = choices.get(candidate_name)
+            if score is not None and (
+                previous is None or score[1] > previous[2][1]
+            ):
+                choices[candidate_name] = (mapped_play, is_made, score)
+    blind_score = current_blind_score(state)
+    reaching = [
+        (name, choice)
+        for name, choice in choices.items()
+        if choice[2] is not None and choice[2][0] >= blind_score
+    ]
+    if reaching:
+        name, (play, is_made, _) = min(
+            reaching,
+            key=lambda item: (
+                hand_priority[item[0]],
+                -item[1][2][0],
+            ),
+        )
+        return name, play, is_made
+    if round_state.get("discards_left", 1) <= 0:
+        name, (play, is_made, _) = min(
+            choices.items(),
+            key=lambda item: (
+                -item[1][2][1],
+                hand_priority[item[0]],
+            ),
+        )
+        return name, play, is_made
+    play, is_made, _ = choices[hand_name]
+    return hand_name, play, is_made
+
+
+def blind_is_reached(hand, hand_name, play, state):
+    round_state = state.get("round", {})
+    hands_left = round_state.get("hands_left") if isinstance(round_state, dict) else None
+    if not isinstance(hands_left, (int, float)) or hands_left <= 0:
+        return None
+    estimates = hand_score_estimates(hand, hand_name, play, state)
+    target = current_blind_score(state)
+    if estimates is None or target is None:
+        return None
+    return estimates[0] >= target
+
+
+def suit_draw(hand, size, state=None):
+    for suit in "HDCS":
+        matches = [
+            i for i, card in enumerate(hand)
+            if card_matches_suit(card, suit, state)
+        ]
+        if len(matches) == size:
+            return matches
+    return None
+
+
+def straight_draw(hand, size, state=None):
     ranks = card_ranks(hand)
     first_index = {}
     for i, rank in enumerate(ranks):
-        first_index.setdefault(rank_value(rank), i)
-    for window in straight_windows():
+        if valid_rank(rank):
+            first_index.setdefault(rank_value(rank), i)
+    for window in straight_windows(state):
         have = [first_index[value] for value in window if value in first_index]
         if len(have) == size:
             return have
     return None
 
 
-def best_straight_draw(hand):
+def best_straight_draw(hand, state=None):
     ranks = card_ranks(hand)
     first_index = {}
     for i, rank in enumerate(ranks):
-        first_index.setdefault(rank_value(rank), i)
+        if valid_rank(rank):
+            first_index.setdefault(rank_value(rank), i)
     best = []
-    for window in straight_windows():
+    for window in straight_windows(state):
         found = [first_index[value] for value in window if value in first_index]
         if len(found) > len(best):
             best = found
     return best
 
 
-def best_suit_draw(hand):
-    suits = card_suits(hand)
-    if not suits:
+def best_suit_draw(hand, state=None):
+    if not hand:
         return []
-    counts = Counter(suits)
-    suit = max(counts, key=lambda value: (counts[value], max(rank_value(card["value"]["rank"]) for card in hand if card["value"]["suit"] == value)))
-    return indices_of(suits, suit)
+    draws = [
+        [
+            i for i, card in enumerate(hand)
+            if card_matches_suit(card, suit, state)
+        ]
+        for suit in "HDCS"
+    ]
+    return max(
+        draws,
+        key=lambda indices: (
+            len(indices),
+            sum(card_rank_chips(hand[i]) for i in indices),
+        ),
+    )
 
 
-def straight_flush_draw(hand):
+def straight_flush_draw(hand, state=None):
+    if has_active_joker(state, "j_four_fingers"):
+        made_hand = find_straight_flush(hand, state)
+        if made_hand:
+            return made_hand
+        ranks = card_ranks(hand)
+        windows = straight_windows(state)
+        for size in range(min(HAND_SIZE - 1, len(hand)), 0, -1):
+            for selected in combinations(range(len(hand)), size):
+                for suit in "HDCS":
+                    suited = {
+                        i for i in selected
+                        if card_matches_suit(hand[i], suit, state)
+                    }
+                    if size - len(suited) > 1:
+                        continue
+                    for window in windows:
+                        if any(
+                            not valid_rank(ranks[i])
+                            or rank_value(ranks[i]) not in window
+                            for i in selected if i not in suited
+                        ):
+                            continue
+                        present = {
+                            rank_value(ranks[i]) for i in selected
+                            if valid_rank(ranks[i]) and rank_value(ranks[i]) in window
+                        }
+                        if size + max(4 - len(present), 4 - len(suited)) <= HAND_SIZE:
+                            return list(selected)
+        return []
     best = []
-    suits = card_suits(hand)
     ranks = card_ranks(hand)
-    for suit in dict.fromkeys(suits):
-        suited_indices = indices_of(suits, suit)
+    for suit in "HDCS":
+        suited_indices = [
+            i for i, card in enumerate(hand)
+            if card_matches_suit(card, suit, state)
+        ]
         first_index = {}
         for i in suited_indices:
-            first_index.setdefault(rank_value(ranks[i]), i)
-        for window in straight_windows():
+            if valid_rank(ranks[i]):
+                first_index.setdefault(rank_value(ranks[i]), i)
+        for window in straight_windows(state):
             found = [first_index[value] for value in window if value in first_index]
             if len(found) > len(best):
                 best = found
@@ -360,13 +786,18 @@ def joker_hand_target(hand, state):
     best_target = None
     best_support = 0
     for card in cards:
+        if card_is_debuffed(card):
+            continue
         key = card.get("key")
         if key in HAND_JOKER_TARGETS:
             target = ("hand", HAND_JOKER_TARGETS[key])
-            support = len(joker_target_keep(hand, target))
+            support = len(joker_target_keep(hand, target, state))
         elif key in SUIT_JOKERS:
             target = ("suit", SUIT_JOKERS[key])
-            support = len(indices_of(card_suits(hand), target[1]))
+            support = sum(
+                card_matches_suit(playing_card, target[1], state)
+                for playing_card in hand
+            )
             if support < PARAMS["joker_suit_draw_size"]:
                 continue
         else:
@@ -377,11 +808,14 @@ def joker_hand_target(hand, state):
     return best_target
 
 
-def joker_target_keep(hand, target):
+def joker_target_keep(hand, target, state=None):
     kind, value = target
     if kind == "suit":
-        return set(indices_of(card_suits(hand), value))
-    made_hand = TARGET_HAND_FINDERS[value](hand)
+        return {
+            i for i, card in enumerate(hand)
+            if card_matches_suit(card, value, state)
+        }
+    made_hand = TARGET_HAND_FINDERS[value](hand, state)
     if made_hand:
         return set(made_hand)
     ranks, groups = rank_groups(hand)
@@ -408,27 +842,64 @@ def joker_target_keep(hand, target):
             return set(indices_of(ranks, groups[0][0])[:3])
         return set(sorted_by_rank(hand, range(len(hand)))[:2])
     if value == "straight":
-        return set(best_straight_draw(hand))
+        return set(best_straight_draw(hand, state))
     if value == "flush":
-        return set(best_suit_draw(hand))
+        return set(best_suit_draw(hand, state))
     if value == "straight flush":
-        return set(straight_flush_draw(hand))
+        return set(straight_flush_draw(hand, state))
     return set()
 
 
-def cards_to_keep(hand, play):
+def cards_to_keep(hand, play, state=None):
     if not hand:
         return set()
+    stones = {
+        i for i, card in enumerate(hand)
+        if card_modifier(card, "enhancement") == "STONE"
+    }
     ranks, groups = rank_groups(hand)
-    best_count = groups[0][1]
+    best_count = groups[0][1] if groups else 0
     if best_count >= 2:
-        return set(play)
-    draw = suit_draw(hand, PARAMS["flush_draw_size"]) or straight_draw(hand, PARAMS["straight_draw_size"])
+        return set(play) | stones
+    draw = (
+        suit_draw(hand, PARAMS["flush_draw_size"], state)
+        or straight_draw(hand, PARAMS["straight_draw_size"], state)
+    )
     if draw:
-        return set(draw)
+        return set(draw) | stones
     ranks = card_ranks(hand)
-    by_rank = sorted(range(len(hand)), key=lambda i: rank_value(ranks[i]), reverse=True)
-    return set(by_rank[:PARAMS["keep_high_cards"]])
+    by_rank = sorted(
+        range(len(hand)),
+        key=lambda i: (
+            i in play,
+            rank_value(ranks[i]),
+        ),
+        reverse=True,
+    )
+    return set(by_rank[:PARAMS["keep_high_cards"]]) | stones
+
+
+def discard_priority(hand, index):
+    card = hand[index]
+    seal = card_modifier(card, "seal")
+    enhancement = card_modifier(card, "enhancement")
+    edition = card_modifier(card, "edition")
+    ranks = card_ranks(hand)
+    return (
+        0 if seal == "PURPLE" else 1,
+        1 if (
+            seal in {"RED", "GOLD", "BLUE"}
+            or enhancement in {"GOLD", "STEEL", "STONE"}
+            or edition in {"FOIL", "HOLO", "POLYCHROME"}
+        ) else 0,
+        rank_value(ranks[index]),
+        card_rank_chips(card),
+    )
+
+
+def junk_cards(hand, keep):
+    junk = [i for i in range(len(hand)) if i not in keep]
+    return sorted(junk, key=lambda i: discard_priority(hand, i))[:HAND_SIZE]
 
 
 def pad_with_junk(hand, play):
@@ -439,23 +910,45 @@ def pad_with_junk(hand, play):
 def decide(hand, state):
     if not hand:
         return [], []
-    name, play, is_made = best_hand(hand)
-    if is_made:
+    priority_name, priority_play, priority_is_made = best_hand(hand, state)
+    name, play, is_made = best_scoring_play(
+        hand,
+        priority_name,
+        priority_play,
+        priority_is_made,
+        state,
+    )
+    play = add_scoring_stones(hand, play)
+    score_reaches_blind = blind_is_reached(hand, name, play, state)
+    if score_reaches_blind is True:
         return play, []
-    discards_left = state.get("round", {}).get("discards_left", 1)
+    round_state = state.get("round", {})
+    discards_left = round_state.get("discards_left", 1)
+    if score_reaches_blind is False and discards_left <= 0:
+        return pad_with_junk(hand, play), []
+    if is_made and score_reaches_blind is not False:
+        return play, []
     target = joker_hand_target(hand, state)
     if target and discards_left > 0:
         kind, value = target
-        if kind == "hand" and TARGET_HAND_FINDERS[value](hand):
+        if (
+            kind == "hand"
+            and TARGET_HAND_FINDERS[value](hand, state)
+            and score_reaches_blind is not False
+        ):
             return play, []
-        keep = joker_target_keep(hand, target)
-        junk = [i for i in range(len(hand)) if i not in keep][:HAND_SIZE]
+        keep = joker_target_keep(hand, target, state)
+        keep.update(
+            i for i, card in enumerate(hand)
+            if card_modifier(card, "enhancement") == "STONE"
+        )
+        junk = junk_cards(hand, keep)
         if junk:
             return [], junk
     if discards_left <= 0:
         return pad_with_junk(hand, play), []
-    keep = cards_to_keep(hand, play)
-    junk = [i for i in range(len(hand)) if i not in keep][:HAND_SIZE]
+    keep = cards_to_keep(hand, priority_play, state)
+    junk = junk_cards(hand, keep)
     return play, junk
 
 
