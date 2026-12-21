@@ -14,3 +14,7 @@ Blind-score estimates include known playing-card modifiers, expected Lucky-card
 mult, and the scoring effects of Joker, Jolly, Zany, Mad, Crazy, and Droll
 Jokers. Debuffed card effects are excluded. Unknown active Joker effects
 disable score-based estimates.
+
+The Psychic's observed five-card play requirement is enforced. Unsupported or
+unidentified blinds emit a warning and use the normal decision policy, which
+may not satisfy their special rules.

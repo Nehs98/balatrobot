@@ -9,7 +9,7 @@ Python bot that plays Balatro by itself and improves over many runs. Phase 1: si
 - Do not write code comments.
 - Keep answers short and one step at a time.
 - Every decision rule must read its numbers and switches from the PARAMS dictionary, so the tuner can change them. Add a matching entry in TWEAKS for numeric params.
-- Never guess BalatroBot API field names or method parameters. If unsure, say so and check https://coder.github.io/balatrobot/latest/api/ first.
+- Never guess BalatroBot API field names or method parameters. If unsure, check the local API reference, then the official docs if needed.
 - Do not fetch pages from balatrogame.fandom.com; use other sources instead.
 
 ## Project layout
@@ -34,3 +34,8 @@ Python bot that plays Balatro by itself and improves over many runs. Phase 1: si
 
 ## Known issue
 start.lua line 116 in the Mods folder copy of balatrobot must be: if G.GAME.viewed_back then G.GAME.viewed_back:change_to(deck_data) end. Balatro must be fully restarted after editing mod files.
+
+## Local references
+- Before researching a BalatroBot API detail or Joker mechanic, search `.github\reference\api.md` or `.github\reference\jokers.md`, respectively.
+- If the relevant detail is missing, verify it using reliable sources: use https://coder.github.io/balatrobot/latest/api/ for API details and never use balatrogame.fandom.com. Save concise verified entries with source links in the applicable reference, creating the directory and file as needed.
+- A missing reference entry is not verified evidence. Never guess or treat an unverified detail as fact.

@@ -14,7 +14,7 @@ import random
 import time
 from collections import Counter
 from datetime import datetime
-from itertools import combinations
+from itertools import combinations, pairwise
 from pathlib import Path
 
 import requests
@@ -99,15 +99,21 @@ JOKER_FIELD_SHAPES = set()
 
 
 def rpc(method, params=None):
-    response = requests.post(URL, json={
-        "jsonrpc": "2.0",
-        "method": method,
-        "params": params or {},
-        "id": 1,
-    }, timeout=RPC_TIMEOUT_SECONDS)
+    response = requests.post(
+        URL,
+        json={
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params or {},
+            "id": 1,
+        },
+        timeout=RPC_TIMEOUT_SECONDS,
+    )
     data = response.json()
     if "error" in data:
-        raise Exception(data["error"]["message"])
+        error = RuntimeError(data["error"]["message"])
+        vars(error)["rpc_error"] = data["error"]
+        raise error
     ACTION_COUNTS[method] += 1
     if method == "buy" and params:
         for key in ("card", "voucher", "pack"):
@@ -124,7 +130,9 @@ def observe_joker_field_shapes(state):
             if card.get("set") != "JOKER":
                 continue
             for field in ("value", "modifier", "state", "cost"):
-                JOKER_FIELD_SHAPES.add(f"{area_name}.{field}:{type(card.get(field)).__name__}")
+                JOKER_FIELD_SHAPES.add(
+                    f"{area_name}.{field}:{type(card.get(field)).__name__}"
+                )
 
 
 def card_field_maps(card, field):
@@ -179,17 +187,11 @@ def card_is_debuffed(card):
 def has_active_joker(state, key):
     jokers = state.get("jokers", {}) if isinstance(state, dict) else {}
     cards = jokers.get("cards", []) if isinstance(jokers, dict) else []
-    return any(
-        card.get("key") == key and not card_is_debuffed(card)
-        for card in cards
-    )
+    return any(card.get("key") == key and not card_is_debuffed(card) for card in cards)
 
 
 def card_is_wild(card):
-    return (
-        card_modifier(card, "enhancement") == "WILD"
-        and not card_is_debuffed(card)
-    )
+    return card_modifier(card, "enhancement") == "WILD" and not card_is_debuffed(card)
 
 
 def card_matches_suit(card, suit, state=None):
@@ -200,9 +202,7 @@ def card_matches_suit(card, suit, state=None):
         return True
     if not has_active_joker(state, "j_smeared"):
         return False
-    return (
-        card_suit in {"H", "D"} and suit in {"H", "D"}
-    ) or (
+    return (card_suit in {"H", "D"} and suit in {"H", "D"}) or (
         card_suit in {"S", "C"} and suit in {"S", "C"}
     )
 
@@ -238,19 +238,13 @@ def straight_windows(state=None):
     windows = [
         list(values)
         for values in combinations(range(len(RANKS)), length)
-        if all(
-            1 <= right - left <= max_gap
-            for left, right in zip(values, values[1:])
-        )
+        if all(1 <= right - left <= max_gap for left, right in pairwise(values))
     ]
     windows.sort(key=lambda values: values[-1], reverse=True)
     ace_low_limit = max_gap * (length - 1) - 1
     for low_values in combinations(range(ace_low_limit + 1), length - 1):
         values = (-1, *low_values)
-        if all(
-            1 <= right - left <= max_gap
-            for left, right in zip(values, values[1:])
-        ):
+        if all(1 <= right - left <= max_gap for left, right in pairwise(values)):
             windows.append([len(RANKS) - 1, *low_values])
     return windows
 
@@ -271,8 +265,7 @@ def find_flush(hand, state=None):
     required = 4 if has_active_joker(state, "j_four_fingers") else HAND_SIZE
     for suit in "HDCS":
         matches = [
-            i for i, card in enumerate(hand)
-            if card_matches_suit(card, suit, state)
+            i for i, card in enumerate(hand) if card_matches_suit(card, suit, state)
         ]
         if len(matches) >= required:
             return sorted_by_rank(hand, matches)[:required]
@@ -288,8 +281,7 @@ def find_straight_flush(hand, state=None):
                 continue
             for suit in "HDCS":
                 suited = [
-                    i for i in selected
-                    if card_matches_suit(hand[i], suit, state)
+                    i for i in selected if card_matches_suit(hand[i], suit, state)
                 ]
                 if len(suited) >= required:
                     return list(selected)
@@ -305,7 +297,8 @@ def find_flush_five(hand, state=None):
         indices = indices_of(ranks, rank)
         for selected in combinations(indices, HAND_SIZE):
             if any(
-                sum(card_matches_suit(hand[i], suit, state) for i in selected) >= required
+                sum(card_matches_suit(hand[i], suit, state) for i in selected)
+                >= required
                 for suit in "HDCS"
             ):
                 return list(selected)
@@ -327,10 +320,8 @@ def find_flush_house(hand, state=None):
                 for selected_pair in combinations(pair_indices, 2):
                     selected = selected_triple + selected_pair
                     if any(
-                        sum(
-                            card_matches_suit(hand[i], suit, state)
-                            for i in selected
-                        ) >= required
+                        sum(card_matches_suit(hand[i], suit, state) for i in selected)
+                        >= required
                         for suit in "HDCS"
                     ):
                         return list(selected)
@@ -440,8 +431,10 @@ SUIT_JOKERS = {
 }
 
 TARGET_HAND_FINDERS = {
-    name: finder for name, finder, _ in HAND_FINDERS
-    if name in {"straight flush", "flush", "straight", "three of a kind", "two pair", "pair"}
+    name: finder
+    for name, finder, _ in HAND_FINDERS
+    if name
+    in {"straight flush", "flush", "straight", "three of a kind", "two pair", "pair"}
 }
 
 
@@ -455,16 +448,15 @@ def best_hand(hand, state=None):
 
 def add_scoring_stones(hand, play):
     stones = [
-        i for i, card in enumerate(hand)
+        i
+        for i, card in enumerate(hand)
         if card_modifier(card, "enhancement") == "STONE" and i not in play
     ]
-    return play + stones[:max(0, HAND_SIZE - len(play))]
+    return play + stones[: max(0, HAND_SIZE - len(play))]
 
 
 def normalized_hand_name(name):
-    return " ".join(
-        str(name).replace("_", " ").replace("-", " ").lower().split()
-    )
+    return " ".join(str(name).replace("_", " ").replace("-", " ").lower().split())
 
 
 def hand_level_info(state, hand_name):
@@ -494,9 +486,8 @@ def current_blind_score(state):
         if not isinstance(blind, dict):
             continue
         score = blind.get("score")
-        if (
-            str(blind.get("status", "")).upper() == "CURRENT"
-            and isinstance(score, (int, float))
+        if str(blind.get("status", "")).strip().upper() == "CURRENT" and isinstance(
+            score, (int, float)
         ):
             return score
     return None
@@ -511,24 +502,23 @@ def supported_scoring_joker(card):
     )
 
 
-def hand_score_estimates(hand, hand_name, play, state):
+def hand_score_estimates(hand, hand_name, play, state, selected=None):
     level = hand_level_info(state, hand_name)
     if level is None:
         return None
     jokers = state.get("jokers", {})
     joker_cards = jokers.get("cards", []) if isinstance(jokers, dict) else []
-    active_jokers = [
-        card for card in joker_cards if not card_is_debuffed(card)
-    ]
+    active_jokers = [card for card in joker_cards if not card_is_debuffed(card)]
     if any(not supported_scoring_joker(card) for card in active_jokers):
         return None
     base_chips, base_mult = level
     played = set(play)
+    selected = played if selected is None else set(selected)
     chips = base_chips
     mult = base_mult
     xmult = 1
     lucky_mult = 0
-    played_cards = [hand[index] for index in played]
+    played_cards = [hand[index] for index in selected]
     for index, card in enumerate(hand):
         if index in played:
             enhancement = card_modifier(card, "enhancement")
@@ -555,16 +545,15 @@ def hand_score_estimates(hand, hand_name, play, state):
                 card_xmult *= 2
             if edition == "POLYCHROME":
                 card_xmult *= 1.5
-            xmult *= card_xmult ** repeat
+            xmult *= card_xmult**repeat
         elif (
-            not card_is_debuffed(card)
+            index not in selected
+            and not card_is_debuffed(card)
             and card_modifier(card, "enhancement") == "STEEL"
         ):
             xmult *= 1.5
     if any(card.get("key") == "j_joker" for card in active_jokers):
-        mult += 4 * sum(
-            card.get("key") == "j_joker" for card in active_jokers
-        )
+        mult += 4 * sum(card.get("key") == "j_joker" for card in active_jokers)
     joker_mults = {
         "j_jolly": 8,
         "j_zany": 12,
@@ -579,9 +568,8 @@ def hand_score_estimates(hand, hand_name, play, state):
             _, groups = rank_groups(played_cards)
             matches = sum(count == 2 for _, count in groups) >= 2
         else:
-            matches = (
-                target in TARGET_HAND_FINDERS
-                and TARGET_HAND_FINDERS[target](played_cards, state)
+            matches = target in TARGET_HAND_FINDERS and TARGET_HAND_FINDERS[target](
+                played_cards, state
             )
         if key in joker_mults and matches:
             mult += joker_mults[key]
@@ -609,9 +597,7 @@ def best_scoring_play(hand, hand_name, current_play, current_is_made, state):
         or not isinstance(round_state.get("chips"), (int, float))
     ):
         return hand_name, current_play, current_is_made
-    hand_priority = {
-        name: index for index, (name, _, _) in enumerate(HAND_FINDERS)
-    }
+    hand_priority = {name: index for index, (name, _, _) in enumerate(HAND_FINDERS)}
     choices = {
         hand_name: (
             current_play,
@@ -626,13 +612,9 @@ def best_scoring_play(hand, hand_name, current_play, current_is_made, state):
             subset = [hand[i] for i in indices]
             candidate_name, candidate_play, is_made = best_hand(subset, state)
             mapped_play = [indices[i] for i in candidate_play]
-            score = hand_score_estimates(
-                hand, candidate_name, mapped_play, state
-            )
+            score = hand_score_estimates(hand, candidate_name, mapped_play, state)
             previous = choices.get(candidate_name)
-            if score is not None and (
-                previous is None or score[1] > previous[2][1]
-            ):
+            if score is not None and (previous is None or score[1] > previous[2][1]):
                 choices[candidate_name] = (mapped_play, is_made, score)
     blind_score = current_blind_score(state)
     reaching = [
@@ -664,7 +646,9 @@ def best_scoring_play(hand, hand_name, current_play, current_is_made, state):
 
 def blind_is_reached(hand, hand_name, play, state):
     round_state = state.get("round", {})
-    hands_left = round_state.get("hands_left") if isinstance(round_state, dict) else None
+    hands_left = (
+        round_state.get("hands_left") if isinstance(round_state, dict) else None
+    )
     if not isinstance(hands_left, (int, float)) or hands_left <= 0:
         return None
     estimates = hand_score_estimates(hand, hand_name, play, state)
@@ -677,8 +661,7 @@ def blind_is_reached(hand, hand_name, play, state):
 def suit_draw(hand, size, state=None):
     for suit in "HDCS":
         matches = [
-            i for i, card in enumerate(hand)
-            if card_matches_suit(card, suit, state)
+            i for i, card in enumerate(hand) if card_matches_suit(card, suit, state)
         ]
         if len(matches) == size:
             return matches
@@ -716,10 +699,7 @@ def best_suit_draw(hand, state=None):
     if not hand:
         return []
     draws = [
-        [
-            i for i, card in enumerate(hand)
-            if card_matches_suit(card, suit, state)
-        ]
+        [i for i, card in enumerate(hand) if card_matches_suit(card, suit, state)]
         for suit in "HDCS"
     ]
     return max(
@@ -742,8 +722,7 @@ def straight_flush_draw(hand, state=None):
             for selected in combinations(range(len(hand)), size):
                 for suit in "HDCS":
                     suited = {
-                        i for i in selected
-                        if card_matches_suit(hand[i], suit, state)
+                        i for i in selected if card_matches_suit(hand[i], suit, state)
                     }
                     if size - len(suited) > 1:
                         continue
@@ -751,11 +730,13 @@ def straight_flush_draw(hand, state=None):
                         if any(
                             not valid_rank(ranks[i])
                             or rank_value(ranks[i]) not in window
-                            for i in selected if i not in suited
+                            for i in selected
+                            if i not in suited
                         ):
                             continue
                         present = {
-                            rank_value(ranks[i]) for i in selected
+                            rank_value(ranks[i])
+                            for i in selected
                             if valid_rank(ranks[i]) and rank_value(ranks[i]) in window
                         }
                         if size + max(4 - len(present), 4 - len(suited)) <= HAND_SIZE:
@@ -765,8 +746,7 @@ def straight_flush_draw(hand, state=None):
     ranks = card_ranks(hand)
     for suit in "HDCS":
         suited_indices = [
-            i for i, card in enumerate(hand)
-            if card_matches_suit(card, suit, state)
+            i for i, card in enumerate(hand) if card_matches_suit(card, suit, state)
         ]
         first_index = {}
         for i in suited_indices:
@@ -812,8 +792,7 @@ def joker_target_keep(hand, target, state=None):
     kind, value = target
     if kind == "suit":
         return {
-            i for i, card in enumerate(hand)
-            if card_matches_suit(card, value, state)
+            i for i, card in enumerate(hand) if card_matches_suit(card, value, state)
         }
     made_hand = TARGET_HAND_FINDERS[value](hand, state)
     if made_hand:
@@ -827,7 +806,9 @@ def joker_target_keep(hand, target, state=None):
         for rank in pairs[:2]:
             keep.update(indices_of(ranks, rank))
         if len(pairs) == 1:
-            extras = [i for i in sorted_by_rank(hand, range(len(hand))) if i not in keep]
+            extras = [
+                i for i in sorted_by_rank(hand, range(len(hand))) if i not in keep
+            ]
             keep.update(extras[:1])
         elif not pairs:
             keep.update(sorted_by_rank(hand, range(len(hand)))[:2])
@@ -835,7 +816,9 @@ def joker_target_keep(hand, target, state=None):
     if value == "three of a kind":
         if groups and groups[0][1] == 2:
             keep = set(indices_of(ranks, groups[0][0]))
-            extras = [i for i in sorted_by_rank(hand, range(len(hand))) if i not in keep]
+            extras = [
+                i for i in sorted_by_rank(hand, range(len(hand))) if i not in keep
+            ]
             keep.update(extras[:1])
             return keep
         if groups and groups[0][1] >= 2:
@@ -854,16 +837,16 @@ def cards_to_keep(hand, play, state=None):
     if not hand:
         return set()
     stones = {
-        i for i, card in enumerate(hand)
+        i
+        for i, card in enumerate(hand)
         if card_modifier(card, "enhancement") == "STONE"
     }
     ranks, groups = rank_groups(hand)
     best_count = groups[0][1] if groups else 0
     if best_count >= 2:
         return set(play) | stones
-    draw = (
-        suit_draw(hand, PARAMS["flush_draw_size"], state)
-        or straight_draw(hand, PARAMS["straight_draw_size"], state)
+    draw = suit_draw(hand, PARAMS["flush_draw_size"], state) or straight_draw(
+        hand, PARAMS["straight_draw_size"], state
     )
     if draw:
         return set(draw) | stones
@@ -876,7 +859,7 @@ def cards_to_keep(hand, play, state=None):
         ),
         reverse=True,
     )
-    return set(by_rank[:PARAMS["keep_high_cards"]]) | stones
+    return set(by_rank[: PARAMS["keep_high_cards"]]) | stones
 
 
 def discard_priority(hand, index):
@@ -887,11 +870,13 @@ def discard_priority(hand, index):
     ranks = card_ranks(hand)
     return (
         0 if seal == "PURPLE" else 1,
-        1 if (
+        1
+        if (
             seal in {"RED", "GOLD", "BLUE"}
             or enhancement in {"GOLD", "STEEL", "STONE"}
             or edition in {"FOIL", "HOLO", "POLYCHROME"}
-        ) else 0,
+        )
+        else 0,
         rank_value(ranks[index]),
         card_rank_chips(card),
     )
@@ -904,10 +889,10 @@ def junk_cards(hand, keep):
 
 def pad_with_junk(hand, play):
     extra = [i for i in range(len(hand)) if i not in play]
-    return play + extra[:HAND_SIZE - len(play)]
+    return play + extra[: HAND_SIZE - len(play)]
 
 
-def decide(hand, state):
+def decide_unconstrained(hand, state):
     if not hand:
         return [], []
     priority_name, priority_play, priority_is_made = best_hand(hand, state)
@@ -939,7 +924,8 @@ def decide(hand, state):
             return play, []
         keep = joker_target_keep(hand, target, state)
         keep.update(
-            i for i, card in enumerate(hand)
+            i
+            for i, card in enumerate(hand)
             if card_modifier(card, "enhancement") == "STONE"
         )
         junk = junk_cards(hand, keep)
@@ -952,9 +938,131 @@ def decide(hand, state):
     return play, junk
 
 
+def active_boss_effect(state):
+    blinds = state.get("blinds")
+    if isinstance(blinds, dict):
+        blinds = list(blinds.values())
+    elif isinstance(blinds, list):
+        blinds = list(blinds)
+    else:
+        print("Cannot determine active blind; using unconstrained decisions")
+        return None
+    current = [
+        blind
+        for blind in blinds
+        if isinstance(blind, dict)
+        and str(blind.get("status", "")).strip().upper() == "CURRENT"
+    ]
+    if len(current) > 1:
+        print("Multiple active blinds; using unconstrained decisions")
+        return None
+    if not current:
+        print("Cannot identify active blind; using unconstrained decisions")
+        return None
+    blind_type = current[0].get("type")
+    if not isinstance(blind_type, str) or not blind_type.strip():
+        print(
+            "Active blind type is missing or malformed; using unconstrained decisions"
+        )
+        return None
+    blind_type = blind_type.strip().upper()
+    if blind_type in {"SMALL", "BIG"}:
+        return None
+    if blind_type != "BOSS":
+        print(
+            f"Unknown active blind type: {blind_type!r}; using unconstrained decisions"
+        )
+        return None
+    boss = current[0]
+    name = boss.get("name")
+    effect = boss.get("effect")
+    if (
+        isinstance(name, str)
+        and name.strip().casefold() == "the psychic"
+        and isinstance(effect, str)
+        and effect.strip().casefold() == "must play 5 cards"
+    ):
+        return "five_cards"
+    print(
+        f"Unsupported active boss blind: {name!r}, effect: {effect!r}; "
+        "using unconstrained decisions"
+    )
+    return None
+
+
+def psychic_play(hand, state):
+    priority = {name: index for index, (name, _, _) in enumerate(HAND_FINDERS)}
+    choices = []
+    for selected in combinations(range(len(hand)), HAND_SIZE):
+        subset = [hand[i] for i in selected]
+        name, scoring, _ = best_hand(subset, state)
+        scoring = add_scoring_stones(subset, scoring)
+        scoring = [selected[i] for i in scoring]
+        score = hand_score_estimates(hand, name, scoring, state, selected)
+        strength = sum(card_rank_chips(hand[i]) for i in scoring)
+        choices.append((selected, name, scoring, score, strength))
+    if not choices:
+        return None
+    target = current_blind_score(state)
+    reaching = [
+        choice
+        for choice in choices
+        if choice[3] is not None and target is not None and choice[3][0] >= target
+    ]
+    if reaching:
+        choices = reaching
+    all_scored = all(choice[3] is not None for choice in choices)
+    discards_left = state.get("round", {}).get("discards_left", 1)
+    if all_scored and not reaching and discards_left <= 0:
+        key = lambda choice: (-choice[3][1], priority[choice[1]], -choice[4])
+    else:
+        key = lambda choice: (
+            priority[choice[1]],
+            -(choice[3][1] if all_scored else choice[4]),
+        )
+    selected, name, scoring, score, _ = min(choices, key=key)
+    filler = sorted(
+        (i for i in selected if i not in scoring),
+        key=lambda i: discard_priority(hand, i),
+    )
+    return name, scoring + filler, score
+
+
+def decide(hand, state):
+    effect = active_boss_effect(state)
+    if effect != "five_cards":
+        return decide_unconstrained(hand, state)
+    choice = psychic_play(hand, state)
+    discards_left = state.get("round", {}).get("discards_left", 1)
+    if choice is None:
+        if discards_left > 0 and hand:
+            return [], junk_cards(hand, set())
+        raise RuntimeError("The Psychic requires five cards, but fewer are available")
+    _, play, score = choice
+    target = current_blind_score(state)
+    if score is not None and target is not None and score[0] >= target:
+        return play, []
+    _, discard = decide_unconstrained(hand, state)
+    if discard:
+        return [], discard
+    return play, []
+
+
 def planet_indices(state):
     held = state.get("consumables", {}).get("cards", [])
     return [i for i, card in enumerate(held) if card.get("set") == "PLANET"]
+
+
+def consumable_use_rejected(error, card):
+    details = getattr(error, "rpc_error", {})
+    if not isinstance(details, dict) or not isinstance(details.get("data"), dict):
+        return False
+    return (
+        details.get("code") == -32003
+        and details.get("data", {}).get("name") == "NOT_ALLOWED"
+        and details.get("message")
+        == f"Consumable '{card.get('label')}' cannot be used at this time"
+    )
 
 
 def use_held_planets(state):
@@ -972,16 +1080,25 @@ def use_held_planets(state):
         if index >= len(held):
             break
         consumed = copy.deepcopy(held[index])
-        state = rpc("use", {"consumable": index})
+        try:
+            state = rpc("use", {"consumable": index})
+        except RuntimeError as error:
+            if not consumable_use_rejected(error, consumed):
+                raise
+            print(f"Deferring planet: {error}")
+            planets = planets[1:]
+            continue
         actions += 1
         remaining = state.get("consumables", {}).get("cards", [])
         consumed_count = sum(card == consumed for card in held)
         remaining_count = sum(card == consumed for card in remaining)
         planet_count = len(planet_indices(state))
-        consumed_verified = remaining_count < consumed_count or planet_count < len(planets)
+        consumed_verified = remaining_count < consumed_count or planet_count < len(
+            planets
+        )
         if not consumed_verified:
             raise RuntimeError("Planet use made no progress")
-        planets = planet_indices(state)
+        planets = [i for i in planet_indices(state) if i >= index]
     return state
 
 
@@ -1037,6 +1154,7 @@ UP_TO_TARGET_KEYS = {
     "c_world",
 }
 
+
 def consumable_target_count(card):
     key = card.get("key")
     if card.get("set") == "PLANET":
@@ -1079,9 +1197,10 @@ def consumable_is_usable(card, state):
     key = card.get("key")
     jokers = state.get("jokers", {}).get("cards", [])
     hand = state.get("hand", {}).get("cards", [])
-    if key in {"c_judgement", "c_wraith", "c_soul"}:
-        if not area_has_room(state.get("jokers")):
-            return False
+    if key in {"c_judgement", "c_wraith", "c_soul"} and not area_has_room(
+        state.get("jokers")
+    ):
+        return False
     if key == "c_ankh" and not jokers:
         return False
     if key == "c_hex" and (not jokers or not has_joker_without_edition(state)):
@@ -1090,14 +1209,17 @@ def consumable_is_usable(card, state):
         return False
     if key == "c_ectoplasm" and not jokers:
         return False
-    if key in {"c_familiar", "c_grim", "c_incantation", "c_sigil", "c_ouija"} and not hand:
+    if (
+        key in {"c_familiar", "c_grim", "c_incantation", "c_sigil", "c_ouija"}
+        and not hand
+    ):
         return False
     if key == "c_immolate" and len(hand) < 5:
         return False
-    if key in {"c_fool", "c_high_priestess", "c_emperor"}:
-        if not area_has_room(state.get("consumables")):
-            return False
-    return True
+    return not (
+        key in {"c_fool", "c_high_priestess", "c_emperor"}
+        and not area_has_room(state.get("consumables"))
+    )
 
 
 def use_consumable(state):
@@ -1111,10 +1233,18 @@ def use_consumable(state):
         targets = consumable_targets(card, hand)
         if targets is None:
             continue
+        params: dict[str, object] = {"consumable": index}
         if targets:
-            return rpc("use", {"consumable": index, "cards": targets})
-        if card.get("set") in {"TAROT", "SPECTRAL"}:
-            return rpc("use", {"consumable": index})
+            params["cards"] = targets
+        elif card.get("set") not in {"TAROT", "SPECTRAL"}:
+            continue
+        try:
+            return rpc("use", params)
+        except RuntimeError as error:
+            if not consumable_use_rejected(error, card):
+                raise
+            print(f"Deferring consumable: {error}")
+            return rpc("gamestate")
     return state
 
 
@@ -1122,7 +1252,9 @@ def sellable_consumable(state):
     consumables = state.get("consumables", {})
     if not PARAMS["sell_weak_consumables"]:
         return None
-    if consumables.get("count", len(consumables.get("cards", []))) < consumables.get("limit", 0):
+    if consumables.get("count", len(consumables.get("cards", []))) < consumables.get(
+        "limit", 0
+    ):
         return None
     cards = consumables.get("cards", [])
     for index, card in enumerate(cards):
@@ -1161,13 +1293,21 @@ def shop_options(state):
     if PARAMS["buy_packs"]:
         for index, pack in enumerate(packs):
             cost = pack.get("cost", {}).get("buy")
-            if isinstance(cost, int) and cost <= state["money"] and cost <= PARAMS["max_pack_price"]:
+            if (
+                isinstance(cost, int)
+                and cost <= state["money"]
+                and cost <= PARAMS["max_pack_price"]
+            ):
                 options.append((2, cost, index))
     for index, card in enumerate(state["shop"]["cards"]):
         price = card["cost"]["buy"]
         if price > state["money"]:
             continue
-        if card["set"] == "JOKER" and not joker_full and price <= PARAMS["max_joker_price"]:
+        if (
+            card["set"] == "JOKER"
+            and not joker_full
+            and price <= PARAMS["max_joker_price"]
+        ):
             options.append((0, price, index))
         elif card["set"] == "PLANET" and PARAMS["buy_planets"] and not consumables_full:
             options.append((1, price, index))
@@ -1187,8 +1327,11 @@ def affordable_voucher(state):
 def weakest_joker(state):
     jokers = state["jokers"]["cards"]
     sellable = [
-        i for i, card in enumerate(jokers)
-        if not any(modifier.get("eternal") for modifier in card_field_maps(card, "modifier"))
+        i
+        for i, card in enumerate(jokers)
+        if not any(
+            modifier.get("eternal") for modifier in card_field_maps(card, "modifier")
+        )
     ]
     if not sellable:
         return None
@@ -1221,14 +1364,15 @@ def better_shop_joker(state, weakest_card):
         if card["set"] != "JOKER" or price > PARAMS["max_joker_price"]:
             continue
         if (
-                price > state["money"] + weakest_sell_value
-                or price > weakest_sell_value + PARAMS["sell_price_margin"]
+            price > state["money"] + weakest_sell_value
+            or price > weakest_sell_value + PARAMS["sell_price_margin"]
         ):
             continue
         score = joker_score(card)
         if score >= weakest_score + PARAMS["swap_score_margin"]:
             candidates.append((-score, price, card_index))
     return min(candidates)[2] if candidates else None
+
 
 def joker_replacement(state):
     if not PARAMS["sell_weak_jokers"] or not is_full(state["jokers"]):
@@ -1275,7 +1419,8 @@ def shop(state):
             state = rpc("sell", {"joker": weakest_index})
             current_replacement = next(
                 (
-                    index for index, card in enumerate(state["shop"]["cards"])
+                    index
+                    for index, card in enumerate(state["shop"]["cards"])
                     if replacement_key is not None
                     and card.get("key") == replacement_key
                     and card["set"] == "JOKER"
@@ -1288,7 +1433,7 @@ def shop(state):
                 state = rpc("buy", {"card": current_replacement})
             actions += 1
         elif options:
-            kind, price, index = options[0]
+            kind, _price, index = options[0]
             if kind == 2:
                 state = rpc("buy", {"pack": index})
             else:
@@ -1305,15 +1450,15 @@ def shop(state):
         if state == previous:
             raise RuntimeError("Shop action made no progress")
     if actions >= SHOP_ACTION_LIMIT:
-        raise RuntimeError(
-            f"Shop loop reached {actions} actions without completing"
-        )
+        raise RuntimeError(f"Shop loop reached {actions} actions without completing")
     return rpc("next_round")
 
 
 def play_hand(state):
     state = use_held_planets(state)
     state = use_consumable(state)
+    if state.get("state") != "SELECTING_HAND":
+        return state
     hand = state.get("hand", {}).get("cards", [])
     if not hand:
         raise RuntimeError("SELECTING_HAND has no cards")
@@ -1346,7 +1491,11 @@ def blind_action(state):
         status = str(blind.get("status", "")).upper()
         if status != "SELECT":
             continue
-        if blind_type in {"SMALL", "BIG"} or "small blind" in blind_name or "big blind" in blind_name:
+        if (
+            blind_type in {"SMALL", "BIG"}
+            or "small blind" in blind_name
+            or "big blind" in blind_name
+        ):
             return rpc("skip")
     return rpc("select")
 
@@ -1409,7 +1558,9 @@ def report(state):
     if state.get("won"):
         print(f"Victory! Final ante: {state.get('ante_num', 0)}")
     else:
-        print(f"Game over at ante {state.get('ante_num', 0)}, round {overall_round_score(state)}")
+        print(
+            f"Game over at ante {state.get('ante_num', 0)}, round {overall_round_score(state)}"
+        )
 
 
 def overall_round_score(state):
@@ -1435,7 +1586,13 @@ def last_observed_context(state):
         "money": state.get("money"),
         "round": {
             name: round_state.get(name)
-            for name in ("hands_left", "hands_played", "discards_left", "discards_used", "chips")
+            for name in (
+                "hands_left",
+                "hands_played",
+                "discards_left",
+                "discards_used",
+                "chips",
+            )
             if name in round_state
         },
         "blinds": [
@@ -1466,9 +1623,7 @@ def load_seeds():
     if not all(isinstance(seed, str) and seed for seed in seeds):
         raise ValueError(f"{SEEDS_FILE} must contain only non-empty seed strings")
     if len(set(seeds)) != len(seeds):
-        raise ValueError(
-            f"{SEEDS_FILE} must contain 20 distinct seeds"
-        )
+        raise ValueError(f"{SEEDS_FILE} must contain 20 distinct seeds")
     return seeds
 
 
@@ -1481,24 +1636,32 @@ def archive_results():
 
 def log_crash(seed, state, error):
     with open(CRASH_FILE, "a") as file:
-        file.write(json.dumps({
-            "time": int(time.time()),
-            "seed": seed,
-            "error": repr(error),
-            "params": PARAMS,
-            "state": state,
-        }) + "\n")
+        file.write(
+            json.dumps(
+                {
+                    "time": int(time.time()),
+                    "seed": seed,
+                    "error": repr(error),
+                    "params": PARAMS,
+                    "state": state,
+                }
+            )
+            + "\n"
+        )
 
 
 def play_game(seed):
     ACTION_COUNTS.clear()
     JOKER_FIELD_SHAPES.clear()
     rpc("menu")
-    state = rpc("start", {
-        "deck": BENCHMARK_DECK,
-        "stake": BENCHMARK_STAKE,
-        "seed": seed,
-    })
+    state = rpc(
+        "start",
+        {
+            "deck": BENCHMARK_DECK,
+            "stake": BENCHMARK_STAKE,
+            "seed": seed,
+        },
+    )
     if not isinstance(state, dict) or not state.get("state"):
         raise RuntimeError("Start returned a game state with no state field")
     print(f"Started game with seed: {state['seed']}")
@@ -1522,7 +1685,14 @@ def play_game(seed):
             previous_signature = signature
             state = step(state)
             steps += 1
-    except Exception as error:
+    except (
+        RuntimeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        requests.exceptions.RequestException,
+        OSError,
+    ) as error:
         log_crash(seed, state, error)
         raise
     report(state)
@@ -1535,17 +1705,19 @@ def log_result(state, params):
         writer = csv.writer(file)
         if is_new_file:
             writer.writerow(LOG_HEADER)
-        writer.writerow([
-            int(time.time()),
-            state.get("seed"),
-            state.get("ante_num", 0),
-            overall_round_score(state),
-            state.get("won", False),
-            json.dumps(params),
-            json.dumps(dict(ACTION_COUNTS), sort_keys=True),
-            json.dumps(sorted(JOKER_FIELD_SHAPES)),
-            json.dumps(last_observed_context(state), sort_keys=True),
-        ])
+        writer.writerow(
+            [
+                int(time.time()),
+                state.get("seed"),
+                state.get("ante_num", 0),
+                overall_round_score(state),
+                state.get("won", False),
+                json.dumps(params),
+                json.dumps(dict(ACTION_COUNTS), sort_keys=True),
+                json.dumps(sorted(JOKER_FIELD_SHAPES)),
+                json.dumps(last_observed_context(state), sort_keys=True),
+            ]
+        )
 
 
 def average_score(params, seeds):
@@ -1575,7 +1747,9 @@ def tweak(params):
 
 def save_best(params, score):
     with open(BEST_FILE, "w") as file:
-        json.dump({"params": params, "score": score, "code_version": CODE_VERSION}, file)
+        json.dump(
+            {"params": params, "score": score, "code_version": CODE_VERSION}, file
+        )
 
 
 def load_best():
@@ -1604,7 +1778,14 @@ def main():
         candidate = tweak(best_params)
         try:
             score = average_score(candidate, seeds)
-        except Exception as error:
+        except (
+            RuntimeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            requests.exceptions.RequestException,
+            OSError,
+        ) as error:
             print(f"Round {round_number + 1}: skipped after error: {error}")
             continue
         print(f"Round {round_number + 1}: {score:.2f} vs best {best_score:.2f}")

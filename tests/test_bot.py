@@ -1,6 +1,7 @@
 import csv
 import json
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,13 +72,25 @@ def test_best_hand_finds_full_house():
     [
         ([("9", "H"), ("9", "H"), ("9", "H"), ("9", "H"), ("9", "H")], "flush five"),
         ([("8", "H"), ("8", "H"), ("8", "H"), ("K", "H"), ("K", "H")], "flush house"),
-        ([("9", "H"), ("9", "D"), ("9", "C"), ("9", "S"), ("9", "H")], "five of a kind"),
-        ([("2", "H"), ("3", "H"), ("4", "H"), ("5", "H"), ("6", "H")], "straight flush"),
-        ([("8", "H"), ("8", "D"), ("8", "C"), ("8", "S"), ("K", "H")], "four of a kind"),
+        (
+            [("9", "H"), ("9", "D"), ("9", "C"), ("9", "S"), ("9", "H")],
+            "five of a kind",
+        ),
+        (
+            [("2", "H"), ("3", "H"), ("4", "H"), ("5", "H"), ("6", "H")],
+            "straight flush",
+        ),
+        (
+            [("8", "H"), ("8", "D"), ("8", "C"), ("8", "S"), ("K", "H")],
+            "four of a kind",
+        ),
         ([("8", "H"), ("8", "D"), ("8", "C"), ("K", "S"), ("K", "H")], "full house"),
         ([("2", "H"), ("5", "H"), ("7", "H"), ("9", "H"), ("K", "H")], "flush"),
         ([("2", "H"), ("3", "D"), ("4", "C"), ("5", "S"), ("6", "H")], "straight"),
-        ([("8", "H"), ("8", "D"), ("8", "C"), ("K", "S"), ("Q", "H")], "three of a kind"),
+        (
+            [("8", "H"), ("8", "D"), ("8", "C"), ("K", "S"), ("Q", "H")],
+            "three of a kind",
+        ),
         ([("8", "H"), ("8", "D"), ("K", "C"), ("K", "S"), ("A", "H")], "two pair"),
         ([("8", "H"), ("8", "D"), ("K", "C"), ("Q", "S"), ("2", "H")], "pair"),
         ([("A", "H"), ("K", "D"), ("9", "C"), ("6", "S"), ("3", "H")], "high card"),
@@ -92,13 +105,9 @@ def test_best_hand_recognizes_every_standard_type(cards, expected):
 
 
 def test_secret_hand_priority_precedes_existing_hands():
-    hand = (
-        [
-            card("8", suit)
-            for suit in ("H", "D", "C", "S", "H")
-        ]
-        + [card(rank, "S") for rank in ("2", "3", "4", "5", "6")]
-    )
+    hand = [card("8", suit) for suit in ("H", "D", "C", "S", "H")] + [
+        card(rank, "S") for rank in ("2", "3", "4", "5", "6")
+    ]
 
     assert bot.best_hand(hand)[0] == "five of a kind"
 
@@ -110,10 +119,9 @@ def test_secret_hand_priority_precedes_existing_hands():
 
     assert bot.best_hand(hand)[0] == "flush house"
 
-    hand = (
-        [card("9", "H") for _ in range(5)]
-        + [card(rank, "S") for rank in ("2", "3", "4", "5", "6")]
-    )
+    hand = [card("9", "H") for _ in range(5)] + [
+        card(rank, "S") for rank in ("2", "3", "4", "5", "6")
+    ]
 
     assert bot.best_hand(hand)[0] == "flush five"
 
@@ -121,7 +129,9 @@ def test_secret_hand_priority_precedes_existing_hands():
 def test_five_of_a_kind_also_matches_four_of_a_kind_finder():
     hand = [card("8", suit) for suit in ("H", "D", "C", "S", "H")]
 
-    assert len(bot.find_four_of_a_kind(hand)) == 4
+    indices = bot.find_four_of_a_kind(hand)
+    assert indices is not None
+    assert len(indices) == 4
     assert bot.best_hand(hand)[0] == "five of a kind"
 
 
@@ -148,18 +158,27 @@ def test_wild_card_completes_flush_and_straight_flush():
 def test_four_fingers_recognizes_four_card_straights_and_flushes():
     state = {"jokers": {"cards": [card("A", "H", key="j_four_fingers")]}}
 
-    assert bot.best_hand(
-        [card("2", "H"), card("3", "D"), card("4", "C"), card("5", "S")],
-        state,
-    )[0] == "straight"
-    assert bot.best_hand(
-        [card("2", "H"), card("5", "H"), card("7", "H"), card("9", "H")],
-        state,
-    )[0] == "flush"
-    assert bot.best_hand(
-        [card("2", "H"), card("3", "H"), card("4", "H"), card("5", "H")],
-        state,
-    )[0] == "straight flush"
+    assert (
+        bot.best_hand(
+            [card("2", "H"), card("3", "D"), card("4", "C"), card("5", "S")],
+            state,
+        )[0]
+        == "straight"
+    )
+    assert (
+        bot.best_hand(
+            [card("2", "H"), card("5", "H"), card("7", "H"), card("9", "H")],
+            state,
+        )[0]
+        == "flush"
+    )
+    assert (
+        bot.best_hand(
+            [card("2", "H"), card("3", "H"), card("4", "H"), card("5", "H")],
+            state,
+        )[0]
+        == "straight flush"
+    )
     duplicate_rank = [
         card("2", "H"),
         card("3", "D"),
@@ -191,7 +210,9 @@ def test_four_fingers_allows_four_suit_flush_five_and_flush_house():
     assert bot.best_hand(flush_five, state)[0] == "flush five"
     assert bot.find_flush_five(flush_five) is None
     assert bot.find_flush_five(flush_five[:4], state) is None
-    assert len(bot.find_flush_five(flush_five, state)) == 5
+    indices = bot.find_flush_five(flush_five, state)
+    assert indices is not None
+    assert len(indices) == 5
     assert bot.best_hand(flush_house, state)[0] == "flush house"
 
 
@@ -203,7 +224,9 @@ def test_four_fingers_flush_five_requires_four_matching_suits():
     assert bot.best_hand(hand, state)[0] == "five of a kind"
 
     state["jokers"]["cards"].append(card("A", "H", key="j_smeared"))
-    assert set(bot.find_flush_five(hand, state)) == set(range(5))
+    indices = bot.find_flush_five(hand, state)
+    assert indices is not None
+    assert set(indices) == set(range(5))
 
 
 @pytest.mark.parametrize(
@@ -219,6 +242,7 @@ def test_four_fingers_straight_selects_one_card_per_rank(ranks, expected):
 
     indices = bot.find_straight(hand, state)
 
+    assert indices is not None
     assert len(indices) == 4
     assert {hand[i]["value"]["rank"] for i in indices} == expected
 
@@ -229,6 +253,7 @@ def test_four_fingers_straight_flush_selects_one_card_per_rank():
 
     indices = bot.find_straight_flush(hand, state)
 
+    assert indices is not None
     assert len(indices) == 4
     assert {hand[i]["value"]["rank"] for i in indices} == {"A", "2", "3", "4"}
 
@@ -243,7 +268,9 @@ def test_four_fingers_combines_overlapping_straight_and_flush_sets():
         card("6", "H"),
     ]
 
-    assert set(bot.find_straight_flush(hand, state)) == set(range(5))
+    indices = bot.find_straight_flush(hand, state)
+    assert indices is not None
+    assert set(indices) == set(range(5))
     assert bot.best_hand(hand, state)[0] == "straight flush"
     assert bot.find_straight_flush(hand) is None
 
@@ -251,24 +278,63 @@ def test_four_fingers_combines_overlapping_straight_and_flush_sets():
 @pytest.mark.parametrize(
     ("hand", "extra_jokers"),
     [
-        ([card("A", "H"), card("2", "H"), card("3", "H"), card("4", "D"), card("7", "H")], []),
-        ([card("2", "H"), card("4", "H"), card("6", "H"), card("8", "D"), card("T", "H")], ["j_shortcut"]),
-        ([card("2", "H"), card("3", "H"), card("4", "S", enhancement="WILD"), card("5", "D"), card("7", "H")], []),
-        ([card("2", "H"), card("3", "D"), card("4", "H"), card("5", "S"), card("7", "D")], ["j_smeared"]),
+        (
+            [
+                card("A", "H"),
+                card("2", "H"),
+                card("3", "H"),
+                card("4", "D"),
+                card("7", "H"),
+            ],
+            [],
+        ),
+        (
+            [
+                card("2", "H"),
+                card("4", "H"),
+                card("6", "H"),
+                card("8", "D"),
+                card("T", "H"),
+            ],
+            ["j_shortcut"],
+        ),
+        (
+            [
+                card("2", "H"),
+                card("3", "H"),
+                card("4", "S", enhancement="WILD"),
+                card("5", "D"),
+                card("7", "H"),
+            ],
+            [],
+        ),
+        (
+            [
+                card("2", "H"),
+                card("3", "D"),
+                card("4", "H"),
+                card("5", "S"),
+                card("7", "D"),
+            ],
+            ["j_smeared"],
+        ),
     ],
 )
 def test_four_fingers_combines_subsets_with_special_rules(hand, extra_jokers):
     state = {
         "jokers": {
             "cards": [
-                card("A", "H", key=key)
-                for key in ["j_four_fingers", *extra_jokers]
+                card("A", "H", key=key) for key in ["j_four_fingers", *extra_jokers]
             ],
         },
     }
 
-    assert set(bot.find_straight_flush(hand, state)) == set(range(5))
-    assert set(bot.straight_flush_draw(hand, state)) == set(range(5))
+    indices = bot.find_straight_flush(hand, state)
+    draw = bot.straight_flush_draw(hand, state)
+    assert indices is not None
+    assert draw is not None
+    assert set(indices) == set(range(5))
+    assert set(draw) == set(range(5))
 
 
 def test_four_fingers_does_not_combine_sets_requiring_more_than_five_cards():
@@ -306,8 +372,12 @@ def test_four_fingers_and_shortcut_apply_to_straight_draws():
         card("K", "S"),
     ]
 
-    assert set(bot.straight_draw(hand, 4, state)) == {0, 1, 2, 3}
-    assert set(bot.straight_flush_draw(hand, state)) == {0, 1, 2, 3}
+    draw = bot.straight_draw(hand, 4, state)
+    flush_draw = bot.straight_flush_draw(hand, state)
+    assert draw is not None
+    assert flush_draw is not None
+    assert set(draw) == {0, 1, 2, 3}
+    assert set(flush_draw) == {0, 1, 2, 3}
 
 
 def test_four_fingers_straight_flush_draw_combines_overlapping_sets():
@@ -413,10 +483,7 @@ def test_smeared_joker_groups_suits_for_flush_hands():
         card("K", "D"),
         card("K", "H"),
     ]
-    flush_five = [
-        card("9", suit)
-        for suit in ("H", "D", "H", "D", "H")
-    ]
+    flush_five = [card("9", suit) for suit in ("H", "D", "H", "D", "H")]
 
     assert bot.best_hand(flush, state)[0] == "flush"
     assert bot.best_hand(straight_flush, state)[0] == "straight flush"
@@ -517,6 +584,204 @@ def test_decide_plays_made_flush_without_discarding():
 
     assert set(play) == set(range(5))
     assert discard == []
+
+
+def psychic_state(discards=0):
+    return {
+        "blinds": {
+            "boss": {
+                "type": "BOSS",
+                "status": "CURRENT",
+                "name": "The Psychic",
+                "effect": "Must play 5 cards",
+                "score": 1000,
+            },
+        },
+        "round": {"chips": 0, "hands_left": 2, "discards_left": discards},
+    }
+
+
+def test_psychic_plays_five_even_when_short_hand_reaches_target():
+    hand = [
+        card("A", "H"),
+        card("A", "D"),
+        card("2", "C"),
+        card("5", "S"),
+        card("8", "H"),
+        card("K", "D"),
+    ]
+    state = psychic_state(discards=1)
+    state["blinds"]["boss"]["score"] = 20
+    state["hands"] = {"Pair": {"chips": 10, "mult": 2}}
+
+    play, discard = bot.decide(hand, state)
+
+    assert len(play) == len(set(play)) == 5
+    assert {0, 1}.issubset(play)
+    assert discard == []
+
+
+def test_psychic_chooses_best_legal_five_card_hand():
+    hand = [
+        card("2", "H"),
+        card("2", "D"),
+        card("2", "C"),
+        card("K", "H"),
+        card("K", "D"),
+        card("K", "C"),
+        card("K", "S"),
+    ]
+
+    play, discard = bot.decide(hand, psychic_state())
+
+    assert len(play) == 5
+    assert {3, 4, 5, 6}.issubset(play)
+    assert bot.best_hand([hand[i] for i in play])[0] == "four of a kind"
+    assert discard == []
+
+
+def test_psychic_keeps_steel_card_held_when_selecting_filler():
+    hand = [
+        card("A", "H"),
+        card("A", "D"),
+        card("2", "C"),
+        card("5", "S"),
+        card("8", "H"),
+        card("K", "D", enhancement="STEEL"),
+    ]
+    state = psychic_state()
+    state["hands"] = {"Pair": {"chips": 10, "mult": 2}}
+
+    play, discard = bot.decide(hand, state)
+
+    assert len(play) == 5
+    assert 5 not in play
+    assert discard == []
+
+
+def test_play_hand_sends_five_cards_against_psychic(monkeypatch):
+    state = psychic_state()
+    state.update(
+        state="SELECTING_HAND",
+        hand={
+            "cards": [
+                card("A", "H"),
+                card("A", "D"),
+                card("2", "C"),
+                card("5", "S"),
+                card("8", "H"),
+                card("K", "D"),
+            ]
+        },
+    )
+    calls = []
+    monkeypatch.setattr(bot, "use_held_planets", lambda current: current)
+    monkeypatch.setattr(bot, "use_consumable", lambda current: current)
+    monkeypatch.setattr(bot, "rearrange_hand", lambda current, play: None)
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params: calls.append((method, params))
+    )
+
+    bot.play_hand(state)
+
+    assert calls[0][0] == "play"
+    assert len(set(calls[0][1]["cards"])) == 5
+
+
+def test_psychic_discards_when_too_few_cards_but_never_plays_short():
+    hand = [card("A", "H"), card("K", "D"), card("8", "C"), card("5", "S")]
+
+    play, discard = bot.decide(hand, psychic_state(discards=1))
+
+    assert play == []
+    assert discard
+    with pytest.raises(RuntimeError, match="requires five cards"):
+        bot.decide(hand, psychic_state())
+
+
+def test_unconstrained_play_can_use_fewer_than_five_cards():
+    hand = [
+        card("A", "H"),
+        card("A", "D"),
+        card("2", "C"),
+        card("5", "S"),
+        card("8", "H"),
+    ]
+    state = {
+        "blinds": [{"type": "SMALL", "status": "CURRENT", "score": 20}],
+        "hands": {"Pair": {"chips": 10, "mult": 2}},
+        "round": {"chips": 0, "hands_left": 2, "discards_left": 1},
+    }
+
+    play, discard = bot.decide(hand, state)
+
+    assert set(play) == {0, 1}
+    assert discard == []
+
+
+def test_unsupported_current_boss_falls_back_and_is_reported(capsys):
+    state = psychic_state()
+    state["blinds"]["boss"].update(
+        name="The Eye", effect="No repeat hand types this round"
+    )
+    hand = [card("A", "H"), card("2", "D")]
+
+    assert bot.decide(hand, state) == bot.decide_unconstrained(hand, state)
+    assert "Unsupported active boss blind: 'The Eye'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+def test_psychic_identifiers_are_case_insensitive(as_list):
+    state = psychic_state()
+    boss = state["blinds"]["boss"]
+    boss.update(
+        type="boss",
+        status="current",
+        name="the psychic",
+        effect="must play 5 cards",
+        score=20,
+    )
+    state["hands"] = {"Pair": {"chips": 10, "mult": 2}}
+    if as_list:
+        state["blinds"] = [boss]
+    hand = [
+        card("A", "H"),
+        card("A", "D"),
+        card("2", "C"),
+        card("5", "S"),
+        card("8", "H"),
+    ]
+
+    play, discard = bot.decide(hand, state)
+
+    assert len(play) == 5
+    assert discard == []
+
+
+@pytest.mark.parametrize(
+    "blinds",
+    [
+        None,
+        "malformed",
+        [{"type": "BOSS", "status": None}],
+        [{"type": None, "status": "CURRENT"}],
+        [{"type": "OTHER", "status": "CURRENT"}],
+        [{"type": "BOSS", "status": "CURRENT", "effect": "Must play 5 cards"}],
+        [{"type": "BOSS", "status": "CURRENT", "name": "The Psychic"}],
+        [{"type": "BOSS", "status": "CURRENT", "name": "The Psychic", "effect": 5}],
+        [{"type": "BOSS", "status": "CURRENT", "name": None, "effect": []}],
+        [
+            {"type": "BOSS", "status": "CURRENT"},
+            {"type": "SMALL", "status": "CURRENT"},
+        ],
+    ],
+)
+def test_unidentified_boss_state_falls_back_and_is_reported(blinds, capsys):
+    state = {"blinds": blinds, "round": {"discards_left": 0}}
+    hand = [card("A", "H"), card("2", "D")]
+
+    assert bot.decide(hand, state) == bot.decide_unconstrained(hand, state)
+    assert "using unconstrained decisions" in capsys.readouterr().out
 
 
 def test_decide_discards_low_cards_from_weak_hand():
@@ -819,12 +1084,10 @@ def test_mad_joker_requires_two_distinct_pair_ranks():
         card("K", "H"),
     ]
 
-    assert bot.estimated_hand_score(
-        full_house, "full house", list(range(5)), state
-    ) == 44
-    assert bot.estimated_hand_score(
-        two_pair, "two pair", list(range(4)), state
-    ) == 396
+    assert (
+        bot.estimated_hand_score(full_house, "full house", list(range(5)), state) == 44
+    )
+    assert bot.estimated_hand_score(two_pair, "two pair", list(range(4)), state) == 396
 
 
 def test_estimated_hand_score_declines_unmodeled_joker_effects():
@@ -994,7 +1257,9 @@ def test_draw_tweaks_at_four_move_down_instead_of_up(monkeypatch):
         monkeypatch.setattr(
             bot.random,
             "choice",
-            lambda options, name=name: next(option for option in options if option[0] == name),
+            lambda options, name=name: next(
+                option for option in options if option[0] == name
+            ),
         )
 
         assert bot.tweak(dict(bot.PARAMS))[name] == 3
@@ -1002,10 +1267,14 @@ def test_draw_tweaks_at_four_move_down_instead_of_up(monkeypatch):
 
 def test_load_best_recalculates_score_for_old_parameter_schema(tmp_path, monkeypatch):
     best_file = tmp_path / "best_params.json"
-    best_file.write_text(json.dumps({
-        "params": {"keep_high_cards": 3, "max_joker_price": 7},
-        "score": 9.75,
-    }))
+    best_file.write_text(
+        json.dumps(
+            {
+                "params": {"keep_high_cards": 3, "max_joker_price": 7},
+                "score": 9.75,
+            }
+        )
+    )
     monkeypatch.setattr(bot, "BEST_FILE", best_file)
 
     params, score = bot.load_best()
@@ -1084,6 +1353,101 @@ def test_planet_use_reports_no_progress(monkeypatch):
         assert "no progress" in str(error)
     else:
         assert False, "Planet use loops must report lack of progress"
+
+
+def test_planet_use_defers_rejection_and_retries_on_next_hand(monkeypatch, capsys):
+    planet = {"set": "PLANET", "key": "c_mars", "label": "Mars"}
+    state = {"state": "SELECTING_HAND", "consumables": {"cards": [planet]}}
+    after_use = {"state": "SELECTING_HAND", "consumables": {"cards": []}}
+    responses = iter(
+        [
+            {
+                "error": {
+                    "code": -32003,
+                    "data": {"name": "NOT_ALLOWED"},
+                    "message": "Consumable 'Mars' cannot be used at this time",
+                }
+            },
+            {"result": after_use},
+        ]
+    )
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append(json)
+        return SimpleNamespace(json=lambda: next(responses))
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+
+    assert bot.use_held_planets(state) == state
+    assert "Deferring planet" in capsys.readouterr().out
+    assert bot.use_held_planets(state) == after_use
+    assert [call["params"] for call in calls] == [{"consumable": 0}] * 2
+
+
+def test_planet_use_tries_later_planets_after_rejection(monkeypatch):
+    mars = {"set": "PLANET", "key": "c_mars", "label": "Mars"}
+    jupiter = {"set": "PLANET", "key": "c_jupiter", "label": "Jupiter"}
+    state = {"state": "SELECTING_HAND", "consumables": {"cards": [mars, jupiter]}}
+    after_use = {"state": "SELECTING_HAND", "consumables": {"cards": [mars]}}
+    responses = iter(
+        [
+            {
+                "error": {
+                    "code": -32003,
+                    "data": {"name": "NOT_ALLOWED"},
+                    "message": "Consumable 'Mars' cannot be used at this time",
+                }
+            },
+            {"result": after_use},
+        ]
+    )
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append(json)
+        return SimpleNamespace(json=lambda: next(responses))
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+
+    assert bot.use_held_planets(state) == after_use
+    assert [call["params"] for call in calls] == [
+        {"consumable": 0},
+        {"consumable": 1},
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"code": -32003, "data": {"name": "NOT_ALLOWED"}, "message": "Other error"},
+        {
+            "code": -32001,
+            "data": {"name": "BAD_REQUEST"},
+            "message": "Consumable 'Mars' cannot be used at this time",
+        },
+        {
+            "code": -32003,
+            "data": {"name": "NOT_ALLOWED"},
+            "message": "Consumable 'Jupiter' cannot be used at this time",
+        },
+    ],
+)
+def test_planet_use_propagates_other_rpc_errors(monkeypatch, error):
+    state = {
+        "state": "SELECTING_HAND",
+        "consumables": {"cards": [{"set": "PLANET", "label": "Mars"}]},
+    }
+    monkeypatch.setattr(
+        bot.requests,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(json=lambda: {"error": error}),
+    )
+
+    with pytest.raises(RuntimeError, match=re.escape(error["message"])) as raised:
+        bot.use_held_planets(state)
+
+    assert vars(raised.value)["rpc_error"] == error
 
 
 def test_shop_reports_no_progress(monkeypatch):
@@ -1255,7 +1619,9 @@ def test_log_crash_preserves_existing_crash_record(tmp_path, monkeypatch):
 
 def test_blind_select_calls_select(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
 
     bot.blind_action({"blinds": {"small": {"type": "SMALL", "status": "SELECT"}}})
 
@@ -1264,7 +1630,9 @@ def test_blind_select_calls_select(monkeypatch):
 
 def test_blind_skip_calls_skip_for_selected_small_blind(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     monkeypatch.setitem(bot.PARAMS, "skip_blinds", True)
     state = {"blinds": {"small": {"type": "SMALL", "status": "SELECT"}}}
 
@@ -1292,7 +1660,9 @@ def test_shop_options_include_affordable_packs():
 
 def test_pack_selection_uses_pack_card_target_argument(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SMODS_BOOSTER_OPENED",
         "pack": {"cards": [{"key": "c_magician", "set": "TAROT"}]},
@@ -1306,7 +1676,9 @@ def test_pack_selection_uses_pack_card_target_argument(monkeypatch):
 
 def test_pack_selection_can_skip(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
 
     bot.pack_action({"state": "SMODS_BOOSTER_OPENED", "pack": {"cards": []}})
 
@@ -1315,7 +1687,9 @@ def test_pack_selection_can_skip(monkeypatch):
 
 def test_targeted_consumable_use_uses_cards_argument(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_magician", "set": "TAROT"}]},
@@ -1329,7 +1703,9 @@ def test_targeted_consumable_use_uses_cards_argument(monkeypatch):
 
 def test_untargeted_consumable_use_does_not_add_cards(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SELECTING_HAND",
         "consumables": {
@@ -1343,6 +1719,152 @@ def test_untargeted_consumable_use_does_not_add_cards(monkeypatch):
     bot.use_consumable(state)
 
     assert calls == [("use", {"consumable": 0})]
+
+
+@pytest.mark.parametrize(
+    ("key", "label", "expected_params"),
+    [
+        ("c_high_priestess", "The High Priestess", {"consumable": 0}),
+        ("c_lovers", "The Lovers", {"consumable": 0, "cards": [0]}),
+    ],
+)
+def test_consumable_use_defers_rejection_and_retries(
+    monkeypatch, capsys, key, label, expected_params
+):
+    held = {"key": key, "label": label, "set": "TAROT"}
+    state = {
+        "state": "SELECTING_HAND",
+        "consumables": {"cards": [held], "count": 1, "limit": 2},
+        "hand": {"cards": [card("A", "H")]},
+    }
+    after_use = {"state": "SELECTING_HAND", "consumables": {"cards": []}}
+    responses = iter(
+        [
+            {
+                "error": {
+                    "code": -32003,
+                    "data": {"name": "NOT_ALLOWED"},
+                    "message": f"Consumable '{label}' cannot be used at this time",
+                }
+            },
+            {"result": state},
+            {"result": after_use},
+        ]
+    )
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append((json["method"], json["params"]))
+        return SimpleNamespace(json=lambda: next(responses))
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+
+    assert bot.use_consumable(state) == state
+    assert "Deferring consumable" in capsys.readouterr().out
+    assert bot.use_consumable(state) == after_use
+    assert calls == [
+        ("use", expected_params),
+        ("gamestate", {}),
+        ("use", expected_params),
+    ]
+
+
+def test_consumable_use_refreshes_state_after_rejection(monkeypatch):
+    state = {
+        "state": "SELECTING_HAND",
+        "consumables": {
+            "cards": [
+                {
+                    "key": "c_high_priestess",
+                    "label": "The High Priestess",
+                    "set": "TAROT",
+                },
+                {"key": "c_lovers", "label": "The Lovers", "set": "TAROT"},
+            ],
+            "count": 2,
+            "limit": 3,
+        },
+        "hand": {"cards": [card("A", "H")]},
+    }
+    refreshed = {"state": "ROUND_EVAL"}
+    responses = iter(
+        [
+            {
+                "error": {
+                    "code": -32003,
+                    "data": {"name": "NOT_ALLOWED"},
+                    "message": "Consumable 'The High Priestess' cannot be used at this time",
+                }
+            },
+            {"result": refreshed},
+        ]
+    )
+    calls = []
+
+    def fake_post(url, json, timeout):
+        calls.append((json["method"], json["params"]))
+        return SimpleNamespace(json=lambda: next(responses))
+
+    monkeypatch.setattr(bot.requests, "post", fake_post)
+
+    assert bot.use_consumable(state) == refreshed
+    assert calls == [("use", {"consumable": 0}), ("gamestate", {})]
+
+
+def test_play_hand_stops_if_refreshed_state_changed(monkeypatch):
+    refreshed = {"state": "ROUND_EVAL"}
+    monkeypatch.setattr(bot, "use_held_planets", lambda state: state)
+    monkeypatch.setattr(bot, "use_consumable", lambda state: refreshed)
+
+    assert bot.play_hand({"state": "SELECTING_HAND"}) == refreshed
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"code": -32003, "data": {"name": "NOT_ALLOWED"}, "message": "Other error"},
+        {
+            "code": -32003,
+            "data": None,
+            "message": "Consumable 'The High Priestess' cannot be used at this time",
+        },
+        {
+            "code": -32001,
+            "data": {"name": "BAD_REQUEST"},
+            "message": "Consumable 'The High Priestess' cannot be used at this time",
+        },
+        {
+            "code": -32003,
+            "data": {"name": "NOT_ALLOWED"},
+            "message": "Consumable 'The Lovers' cannot be used at this time",
+        },
+    ],
+)
+def test_consumable_use_propagates_other_rpc_errors(monkeypatch, error):
+    state = {
+        "state": "SELECTING_HAND",
+        "consumables": {
+            "cards": [
+                {
+                    "key": "c_high_priestess",
+                    "label": "The High Priestess",
+                    "set": "TAROT",
+                }
+            ],
+            "count": 1,
+            "limit": 2,
+        },
+    }
+    monkeypatch.setattr(
+        bot.requests,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(json=lambda: {"error": error}),
+    )
+
+    with pytest.raises(RuntimeError, match=re.escape(error["message"])) as raised:
+        bot.use_consumable(state)
+
+    assert vars(raised.value)["rpc_error"] == error
 
 
 def test_sell_consumable_uses_consumable_argument():
@@ -1379,7 +1901,9 @@ def test_rearrange_hand_skips_normal_hand_policy(monkeypatch):
 
 def test_step_handles_each_normal_game_state(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     monkeypatch.setitem(bot.PARAMS, "skip_blinds", False)
 
     bot.step({"state": "BLIND_SELECT"})
@@ -1402,7 +1926,9 @@ def test_consumable_target_counts_cover_1_2_and_3_targets():
 
 def test_unsupported_consumable_is_not_sent(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_unknown", "set": "TAROT"}]},
@@ -1415,7 +1941,9 @@ def test_unsupported_consumable_is_not_sent(monkeypatch):
 
 def test_three_target_consumable_use_uses_three_cards(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_star", "set": "TAROT"}]},
@@ -1429,7 +1957,9 @@ def test_three_target_consumable_use_uses_three_cards(monkeypatch):
 
 def test_pack_uses_targets_not_cards(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {"cards": [{"key": "c_star", "set": "TAROT"}]},
         "hand": {"cards": [card("A", "H"), card("K", "H"), card("Q", "H")]},
@@ -1442,7 +1972,9 @@ def test_pack_uses_targets_not_cards(monkeypatch):
 
 def test_pack_unsupported_card_is_skipped(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {"cards": [{"key": "c_unknown", "set": "TAROT"}]},
         "hand": {"cards": [card("A", "H")]},
@@ -1457,18 +1989,28 @@ def test_play_hand_recomputes_play_and_discard_after_rearrange(monkeypatch):
     monkeypatch.setitem(bot.PARAMS, "rearrange_for_effects", True)
     original = {"cards": [card("2", "C"), card("K", "H"), card("Q", "D")]}
     updated = {"cards": [card("K", "H"), card("Q", "D"), card("2", "C")]}
-    state = {"state": "SELECTING_HAND", "hand": original, "jokers": {"cards": [{"key": "j_hanging_chad"}]}}
+    state = {
+        "state": "SELECTING_HAND",
+        "hand": original,
+        "jokers": {"cards": [{"key": "j_hanging_chad"}]},
+    }
     calls = []
-    decisions = iter([
-        ([1, 2], [0]),
-        ([0, 1], []),
-    ])
+    decisions = iter(
+        [
+            ([1, 2], [0]),
+            ([0, 1], []),
+        ]
+    )
     monkeypatch.setattr(bot, "decide", lambda hand, state: next(decisions))
 
     def fake_rpc(method, params=None):
         calls.append((method, params))
         if method == "rearrange":
-            return {"state": "SELECTING_HAND", "hand": updated, "jokers": {"cards": [{"key": "j_hanging_chad"}]}}
+            return {
+                "state": "SELECTING_HAND",
+                "hand": updated,
+                "jokers": {"cards": [{"key": "j_hanging_chad"}]},
+            }
         return {}
 
     monkeypatch.setattr(bot, "rpc", fake_rpc)
@@ -1482,7 +2024,9 @@ def test_play_hand_recomputes_play_and_discard_after_rearrange(monkeypatch):
 
 def test_up_to_target_consumable_uses_available_cards(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_strength", "set": "TAROT"}]},
@@ -1496,7 +2040,9 @@ def test_up_to_target_consumable_uses_available_cards(monkeypatch):
 
 def test_insufficient_exact_targets_pack_is_skipped(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {"cards": [{"key": "c_death", "set": "TAROT"}]},
         "hand": {"cards": [card("A", "H")]},
@@ -1509,7 +2055,9 @@ def test_insufficient_exact_targets_pack_is_skipped(monkeypatch):
 
 def test_planet_pack_card_is_selected_without_targets(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {"cards": [{"key": "c_mercury", "set": "PLANET"}]},
         "hand": {"cards": [card("A", "H")]},
@@ -1522,7 +2070,9 @@ def test_planet_pack_card_is_selected_without_targets(monkeypatch):
 
 def test_ankh_is_used_without_cards_when_preconditions_are_met(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
@@ -1537,7 +2087,9 @@ def test_ankh_is_used_without_cards_when_preconditions_are_met(monkeypatch):
 
 def test_hex_is_used_without_cards_when_preconditions_are_met(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_hex", "set": "SPECTRAL"}]},
@@ -1552,7 +2104,9 @@ def test_hex_is_used_without_cards_when_preconditions_are_met(monkeypatch):
 
 def test_ankh_is_not_used_without_jokers(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
@@ -1567,7 +2121,9 @@ def test_ankh_is_not_used_without_jokers(monkeypatch):
 
 def test_ankh_is_used_with_joker_when_slots_are_full(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
@@ -1586,7 +2142,9 @@ def test_ankh_is_used_with_joker_when_slots_are_full(monkeypatch):
 
 def test_hex_is_not_used_when_all_jokers_have_editions(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "state": "SELECTING_HAND",
         "consumables": {"cards": [{"key": "c_hex", "set": "SPECTRAL"}]},
@@ -1605,7 +2163,9 @@ def test_hex_is_not_used_when_all_jokers_have_editions(monkeypatch):
 
 def test_ankh_pack_selection_has_no_targets(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {"cards": [{"key": "c_ankh", "set": "SPECTRAL"}]},
         "jokers": {"cards": [card("A", "H", key="j_joker")], "count": 1, "limit": 5},
@@ -1650,7 +2210,9 @@ def test_shop_returns_opened_pack_state(monkeypatch):
 
 def test_pack_selects_joker_card_when_room(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {"cards": [{"key": "j_joker", "set": "JOKER"}]},
         "jokers": {"cards": [], "count": 0, "limit": 5},
@@ -1663,7 +2225,9 @@ def test_pack_selects_joker_card_when_room(monkeypatch):
 
 def test_pack_selects_negative_joker_when_slots_are_full(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {
             "cards": [
@@ -1684,7 +2248,9 @@ def test_pack_selects_negative_joker_when_slots_are_full(monkeypatch):
 
 def test_pack_skips_full_joker_slots_then_selects_standard_card(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {
             "cards": [
@@ -1702,7 +2268,9 @@ def test_pack_skips_full_joker_slots_then_selects_standard_card(monkeypatch):
 
 def test_pack_skips_full_joker_slots_when_no_other_card(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {"cards": [{"key": "j_joker", "set": "JOKER"}]},
         "jokers": {"cards": [card("A", "H", key="j_joker")], "count": 1, "limit": 1},
@@ -1715,7 +2283,9 @@ def test_pack_skips_full_joker_slots_when_no_other_card(monkeypatch):
 
 def test_pack_selects_standard_card(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {"cards": [{"key": "S_K", "set": "DEFAULT"}]},
         "jokers": {"cards": [], "count": 0, "limit": 5},
@@ -1728,7 +2298,9 @@ def test_pack_selects_standard_card(monkeypatch):
 
 def test_pack_attempts_later_card_after_unsuitable_first(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     state = {
         "pack": {
             "cards": [
@@ -1747,7 +2319,9 @@ def test_pack_attempts_later_card_after_unsuitable_first(monkeypatch):
 
 def test_boss_blind_is_never_skipped(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     monkeypatch.setitem(bot.PARAMS, "skip_blinds", True)
     state = {
         "blinds": {
@@ -1762,7 +2336,9 @@ def test_boss_blind_is_never_skipped(monkeypatch):
 
 def test_blind_statuses_other_than_select_are_not_skipped(monkeypatch):
     calls = []
-    monkeypatch.setattr(bot, "rpc", lambda method, params=None: calls.append((method, params)) or {})
+    monkeypatch.setattr(
+        bot, "rpc", lambda method, params=None: calls.append((method, params)) or {}
+    )
     monkeypatch.setitem(bot.PARAMS, "skip_blinds", True)
     for status in ("SKIPPED", "UPCOMING", "DEFEATED", "CURRENT"):
         state = {
