@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.15"
 # dependencies = [
 #   "requests",
 # ]
@@ -391,8 +391,6 @@ def cards_to_keep(hand, play):
     if not hand:
         return set()
     ranks, groups = rank_groups(hand)
-    if not groups:
-        return set(sorted(range(len(hand)), key=lambda i: rank_value(ranks[i]), reverse=True)[:PARAMS["keep_high_cards"]])
     best_count = groups[0][1]
     if best_count >= 2:
         return set(play)
@@ -501,8 +499,7 @@ def weakest_joker(state):
 
 
 def joker_score(card):
-    cost = card.get("cost")
-    score = cost.get("sell", 0) if isinstance(cost, dict) else 0
+    score = 0
     if any(value.get("effect") for value in card_field_maps(card, "value")):
         score += PARAMS["joker_effect_bonus"]
     modifiers = card_field_maps(card, "modifier")
@@ -518,16 +515,21 @@ def joker_score(card):
 def better_shop_joker(state, weakest_card):
     cost = weakest_card.get("cost")
     weakest_sell_value = cost.get("sell", 0) if isinstance(cost, dict) else 0
+    weakest_score = joker_score(weakest_card)
     candidates = []
     for card_index, card in enumerate(state["shop"]["cards"]):
         price = card["cost"]["buy"]
         if card["set"] != "JOKER" or price > PARAMS["max_joker_price"]:
             continue
-        if price > state["money"] + weakest_sell_value:
+        if (
+            price > state["money"] + weakest_sell_value
+            or price > weakest_sell_value + PARAMS["sell_price_margin"]
+        ):
             continue
-        if price >= weakest_sell_value + PARAMS["sell_price_margin"]:
-            candidates.append((price, card_index))
-    return min(candidates)[1] if candidates else None
+        score = joker_score(card)
+        if score > weakest_score:
+            candidates.append((-score, price, card_index))
+    return min(candidates)[2] if candidates else None
 
 
 def joker_replacement(state):
