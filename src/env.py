@@ -93,9 +93,7 @@ def hand_cards(state, capacity=MAX_CARDS):
     cards = area.get("cards", []) if isinstance(area, dict) else []
     if not isinstance(cards, list):
         raise ValueError("Hand cards must be a list")
-    if len(cards) > capacity:
-        raise ValueError(f"Hand has {len(cards)} cards; environment capacity is {capacity}")
-    return cards
+    return cards[:capacity]
 
 
 def blind_progress(state):

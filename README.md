@@ -38,6 +38,12 @@ used immediately.
 
 ## Phase 2 environment draft
 
+To start eight servers in separate PowerShell windows, run
+`pwsh -NoProfile -File .\start_servers.ps1` from the project directory.
+For ten servers, add `-Count 10`. Ports start at 12346, and each window is
+titled with the last two port digits. Stop existing servers on the requested
+ports before running it.
+
 `src\env.py` defaults to 11 binary integer or boolean values: ten hand slots
 and a discard flag. `BalatroEnv(card_capacity=..., joker_capacity=...)` sets
 fixed observation capacities and changes the action length to `card_capacity + 1`.
