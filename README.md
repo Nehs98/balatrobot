@@ -35,3 +35,20 @@ worthwhile shop card remains.
 The bot skips non-Negative Planet pack choices when consumable slots are full.
 This is a conservative policy; the API documents Celestial pack choices as
 used immediately.
+
+## Phase 2 environment draft
+
+`src\env.py` accepts exactly 11 binary integer or boolean values: ten hand slots
+and a discard flag. Invalid shapes or values raise `ValueError`. It omits
+unavailable slots, keeps the first five selected cards, replaces an empty
+selection with the first card, and plays when no discards remain. Against The
+Psychic, plays are padded in hand order to five cards; if fewer are available,
+the bot discards instead when possible, otherwise it raises `ValueError`.
+`info` reports the effective method, indices, and every adjustment. Hands larger
+than ten cards are rejected; ten is an environment capacity, not a game limit.
+
+Reward adds within-blind progress, the remaining progress and one point on
+`ROUND_EVAL`, and a terminal loss penalty or win reward (without duplicating a
+clear bonus). `round.chips` is documented, but its precise semantics require live
+confirmation. The agent observes neither Jokers nor all game state, and the
+bot makes non-card decisions.

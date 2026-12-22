@@ -5,10 +5,14 @@
 - A structured boss constraint or required-card-count field is not in the docs. The Blind example shows descriptive `effect` text; the docs do not specify The Psychic's exact name or effect values.
 - Historical observed state in `src\balatrobot\results.csv` identifies the current boss as `The Psychic` with effect `Must play 5 cards`.
 - The [discard method](https://coder.github.io/balatrobot/latest/api/#discard) accepts card indices.
+- The documented [Blind schema](https://coder.github.io/balatrobot/latest/api/#blind) does not show a disabled-effect flag; whether a disabled Psychic changes its `name` or `effect` text is not specified.
+- The [Round schema](https://coder.github.io/balatrobot/latest/api/#round) example includes `chips`; its exact semantics are not described.
+- The [Area schema](https://coder.github.io/balatrobot/latest/api/#area) does not specify a universal hand-size limit. The [deck list](https://coder.github.io/balatrobot/latest/api/#deck) includes a hand-size modifier.
 
 - [`gamestate`](https://coder.github.io/balatrobot/latest/api/#gamestate) documents no parameters and returns a [GameState](https://coder.github.io/balatrobot/latest/api/#gamestate-schema), whose example includes `state`, `blinds`, and `hand`; the structure of `blinds` is not specified.
 - [`play`](https://coder.github.io/balatrobot/latest/api/#play) requires `cards` (integer array), returns GameState, requires `SELECTING_HAND`, and documents `BAD_REQUEST`.
 - The [Area schema](https://coder.github.io/balatrobot/latest/api/#area) shows `count`, `limit`, `highlighted_limit`, and `cards`; `highlighted_limit` is not documented as a minimum. Inspect raw `rpc("gamestate")` while the blind is active to check its actual values.
+- `ROUND_EVAL` is the successful-round cash-out state, followed by `SHOP`; losses transition to `GAME_OVER`. The BalatroBot `play` endpoint explicitly documents a game win as `ROUND_EVAL` with `G.GAME.won = true` and returns that GameState. `won` is an optional boolean exposed in the GameState schema/extractor. [API Game States](https://coder.github.io/balatrobot/latest/api/#game-states), [API GameState schema](https://coder.github.io/balatrobot/latest/api/#gamestate-schema), [play endpoint source](https://github.com/coder/balatrobot/blob/e7c6db8a9ad88318f6e4128eefd6e61aafc94885/src/lua/endpoints/play.lua), [GameState extractor](https://github.com/coder/balatrobot/blob/e7c6db8a9ad88318f6e4128eefd6e61aafc94885/src/lua/utils/gamestate.lua)
 
 # Shop and packs
 
