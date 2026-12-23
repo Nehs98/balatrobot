@@ -13,4 +13,5 @@ foreach ($port in 12346..(12345 + $Count)) {
     $command = "`$Host.UI.RawUI.WindowTitle = '$title'; & '$uvx' balatrobot serve --headless --fast --port $port"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     Start-Process -FilePath $shell -ArgumentList '-NoExit', '-EncodedCommand', $encoded
+    Start-Sleep -Seconds 5
 }
