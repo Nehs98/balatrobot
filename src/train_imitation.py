@@ -10,7 +10,7 @@ from env import BalatroEnv
 
 RUN_DIR = Path(__file__).resolve().parent.parent / "runs"
 DATA_FILE = RUN_DIR / "demos.npz"
-MODEL_FILE = RUN_DIR / "ppo_imitation_v5"
+MODEL_FILE = RUN_DIR / "ppo_imitation_v6"
 EPOCHS = 100
 BATCH_SIZE = 256
 VALIDATION_FRACTION = 0.1

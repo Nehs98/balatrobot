@@ -91,6 +91,7 @@ PARAMS = {
     "shop_min_value": 1,
     "reroll_expected_value": 8,
     "reroll_keep_value": 4,
+    "credit_card_debt": 20,
 }
 
 TWEAKS = {
@@ -122,10 +123,12 @@ TWEAKS = {
     "shop_min_value": (0, 20, 1),
     "reroll_expected_value": (0, 20, 1),
     "reroll_keep_value": (0, 20, 1),
+    "credit_card_debt": (0, 20, 5),
 }
 
 ACTION_COUNTS = Counter()
 JOKER_FIELD_SHAPES = set()
+DEBT = {"limit": 0}
 
 
 def rpc(method, params=None):
@@ -1316,7 +1319,8 @@ def is_full(area):
 
 
 def shop_affordable(money, price):
-    return price <= money and (price == 0 or money - price >= PARAMS["reroll_reserve"])
+    floor = -DEBT["limit"] if DEBT["limit"] else PARAMS["reroll_reserve"]
+    return price == 0 or money - price >= floor
 
 
 def shop_card_value(card, state):
@@ -1455,7 +1459,8 @@ def weakest_joker(state):
         if not any(
             modifier.get("eternal") for modifier in card_field_maps(card, "modifier")
         )
-        and card_modifier(card, "edition") != "NEGATIVE"
+           and card_modifier(card, "edition") != "NEGATIVE"
+           and card.get("key") != "j_credit_card"
     ]
     if not sellable:
         return None
@@ -1494,8 +1499,7 @@ def better_shop_joker(state, weakest_card):
         ):
             continue
         if (
-            price > state["money"] + weakest_sell_value
-            or price > weakest_sell_value + PARAMS["sell_price_margin"]
+            price > weakest_sell_value + PARAMS["sell_price_margin"]
             or not shop_affordable(state["money"] + weakest_sell_value, price)
         ):
             continue
@@ -1522,6 +1526,8 @@ def can_reroll(state, rerolls_done):
     if rerolls_done >= PARAMS["max_rerolls"]:
         return False
     cost = state["round"]["reroll_cost"]
+    if cost > state["money"]:
+        return False
     if not shop_affordable(state["money"], cost):
         return False
     if cost * PARAMS["shop_cost_weight"] > PARAMS["reroll_expected_value"]:
@@ -1588,6 +1594,7 @@ def shop(state):
     actions = 0
     while actions < SHOP_ACTION_LIMIT:
         previous = copy.deepcopy(state)
+        DEBT["limit"] = PARAMS["credit_card_debt"] if has_active_joker(state, "j_credit_card") else 0
         options = shop_options(state)
         if options and options[0][0] in {4, 5} and actions + 2 > SHOP_ACTION_LIMIT:
             raise RuntimeError("Shop loop cannot complete replacement within action limit")

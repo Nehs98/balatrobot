@@ -5,7 +5,7 @@ from stable_baselines3 import PPO
 from balatrobot import bot
 from env import BalatroEnv
 
-MODEL_FILE = Path(__file__).resolve().parent.parent / "runs" / "ppo_imitation_v5.zip"
+MODEL_FILE = Path(__file__).resolve().parent.parent / "runs" / "ppo_finetune.zip"
 ATTEMPTS = 3
 
 

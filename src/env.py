@@ -117,6 +117,7 @@ def observation_space(card_capacity=MAX_CARDS, joker_capacity=MAX_JOKERS):
         "blind_type": box((4,)),
         "boss_blind": box((len(BOSS_BLINDS) + 1,)),
         "blind_score": box((2,)),
+        "progress": box((3,)),
     })
 
 
@@ -235,6 +236,11 @@ def observe(state, card_capacity=MAX_CARDS, joker_capacity=MAX_JOKERS):
         values["blind_score"][:] = number(blind.get("score"), logarithmic=True)
     else:
         values["blind_type"][-1] = 1
+    target = bot.current_blind_score(state)
+    done = blind_progress(state)
+    hands_total = round_state.get("hands_left", 0) + round_state.get("hands_played", 0)
+    hands_share = round_state.get("hands_left", 0) / hands_total if hands_total else 0.0
+    values["progress"][:] = [done, 1.0 - done if target else 0.0, hands_share]
     return values
 
 
