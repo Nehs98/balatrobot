@@ -44,6 +44,15 @@ For ten servers, add `-Count 10`. Ports start at 12346, and each window is
 titled with the last two port digits. Stop existing servers on the requested
 ports before running it.
 
+`src\record.py`, `src\dagger.py`, and `src\train_finetune.py` start their own
+servers on consecutive ports beginning at 12346, with at least five seconds
+between launches. Their first argument is the server count; the second is the
+target number of recorded moves or training moves. Servers run without
+separate windows and are stopped when the script finishes.
+Stop any existing servers on the requested ports first; these scripts do not
+reuse or stop servers they did not start. Server startup waits for a successful
+`gamestate` response and reports failures.
+
 `src\env.py` defaults to 11 binary integer or boolean values: ten hand slots
 and a discard flag. `BalatroEnv(card_capacity=..., joker_capacity=...)` sets
 fixed observation capacities and changes the action length to `card_capacity + 1`.

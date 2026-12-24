@@ -7,10 +7,10 @@ from cleanup import clear_logs
 import numpy as np
 
 from balatrobot import bot
+from balatro_server import FIRST_PORT, start_servers, stop_servers
 from env import MAX_CARDS, BalatroEnv, choose_cards, observe
 
 DATA_FILE = Path(__file__).resolve().parent.parent / "runs" / "demos.npz"
-FIRST_PORT = 12346
 SAVE_EVERY = 2000
 MAX_FAILURES = 5
 
@@ -106,10 +106,13 @@ def main():
         multiprocessing.Process(target=worker, args=(FIRST_PORT + i, results), daemon=True)
         for i in range(copies)
     ]
-    for process in workers:
-        process.start()
     changed = 0
+    servers = start_servers(copies)
+    started = []
     try:
+        for process in workers:
+            process.start()
+            started.append(process)
         while len(samples) < target:
             try:
                 sample, was_changed = results.get(timeout=5)
@@ -123,11 +126,15 @@ def main():
                 save(samples)
                 print(f"Recorded {len(samples)} moves, changed by env: {changed}")
     finally:
-        for process in workers:
-            process.terminate()
-        if samples:
-            save(samples)
-        print(f"Saved {len(samples)} moves to {DATA_FILE}, changed by env: {changed}")
+        try:
+            for process in started:
+                process.terminate()
+                process.join()
+            if samples:
+                save(samples)
+            print(f"Saved {len(samples)} moves to {DATA_FILE}, changed by env: {changed}")
+        finally:
+            stop_servers(servers)
 
 
 if __name__ == "__main__":

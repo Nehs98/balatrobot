@@ -1,78 +1,25 @@
-import subprocess
 import sys
-import time
 from pathlib import Path
 
-import gymnasium as gym
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback, CallbackList, CheckpointCallback
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
-from balatrobot import bot
+from balatro_server import (
+    FIRST_PORT,
+    start_restart_handlers,
+    start_servers,
+    stop_restart_handlers,
+    stop_servers,
+)
 from cleanup import clear_logs
-from dagger import quiet_print
-from env import BalatroEnv
+from resilient_env import ResilientEnv
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 RUN_DIR = PROJECT_DIR / "runs"
 START_FILE = RUN_DIR / "ppo_imitation_v5.zip"
 MODEL_FILE = RUN_DIR / "ppo_finetune.zip"
-FIRST_PORT = 12346
 WARMUP_MOVES = 20000
-ATTEMPTS = 6
-
-
-class ResilientEnv(gym.Env):
-    def __init__(self, port):
-        bot.URL = f"http://127.0.0.1:{port}"
-        bot.print = quiet_print
-        self.port = port
-        self.server = None
-        self.last = None
-        self.env = BalatroEnv()
-        self.action_space = self.env.action_space
-        self.observation_space = self.env.observation_space
-        time.sleep((port - FIRST_PORT) * 5)
-        self.start_server()
-
-    def start_server(self):
-        command = ["uvx", "balatrobot", "serve", "--headless", "--fast", "--port", str(self.port)]
-        self.server = subprocess.Popen(
-            command, cwd=PROJECT_DIR, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
-        for _ in range(90):
-            try:
-                bot.rpc("gamestate")
-                return
-            except Exception:
-                time.sleep(1)
-
-    def stop_server(self):
-        if self.server:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.server.pid)], capture_output=True)
-
-    def reset(self, seed=None, options=None):
-        for attempt in range(ATTEMPTS):
-            try:
-                self.last, info = self.env.reset()
-                return self.last, info
-            except Exception as error:
-                print(f"Port {self.port} reset failed: {error}")
-                if attempt:
-                    self.stop_server()
-                    self.start_server()
-        raise RuntimeError(f"Port {self.port} could not be restarted")
-
-    def step(self, action):
-        try:
-            self.last, reward, done, truncated, info = self.env.step(action)
-            return self.last, reward, done, truncated, info
-        except Exception as error:
-            print(f"Port {self.port} step failed: {error}")
-            return self.last, 0.0, False, True, {}
-
-    def close(self):
-        self.stop_server()
 
 
 class Progress(BaseCallback):
@@ -95,7 +42,7 @@ class Progress(BaseCallback):
 
 
 def make_env(port):
-    return lambda: ResilientEnv(port)
+    return lambda: ResilientEnv(port, manage_server=False)
 
 
 def set_policy_frozen(model, frozen):
@@ -108,8 +55,16 @@ def main():
     copies = int(sys.argv[1])
     moves = int(sys.argv[2])
     clear_logs()
-    env = VecMonitor(SubprocVecEnv([make_env(FIRST_PORT + i) for i in range(copies)]))
+    servers = start_servers(copies)
+    env = None
+    handlers = None
     try:
+        handlers = start_restart_handlers(servers)
+        clients, _, _ = handlers
+        env = SubprocVecEnv([make_env(FIRST_PORT + i) for i in range(copies)])
+        for i, client in enumerate(clients):
+            env.set_attr("restart_connection", client, indices=i)
+        env = VecMonitor(env)
         model = PPO.load(
             MODEL_FILE if MODEL_FILE.exists() else START_FILE,
             env=env,
@@ -137,7 +92,15 @@ def main():
         model.learn(moves, callback=callbacks, reset_num_timesteps=False)
         model.save(MODEL_FILE)
     finally:
-        env.close()
+        try:
+            if env is not None:
+                env.close()
+        finally:
+            try:
+                if handlers is not None:
+                    stop_restart_handlers(*handlers)
+            finally:
+                stop_servers(servers)
 
 
 if __name__ == "__main__":

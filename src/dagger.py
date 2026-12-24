@@ -7,6 +7,7 @@ import torch
 from stable_baselines3 import PPO
 
 from balatrobot import bot
+from balatro_server import start_servers, stop_servers
 from cleanup import clear_logs
 from env import BalatroEnv, observe
 from record import FIRST_PORT, MAX_FAILURES, SAVE_EVERY, bot_choice, encode, load, save
@@ -59,11 +60,14 @@ def main():
         multiprocessing.Process(target=worker, args=(FIRST_PORT + i, results), daemon=True)
         for i in range(copies)
     ]
-    for process in workers:
-        process.start()
     agreed = 0
     added = 0
+    servers = start_servers(copies)
+    started = []
     try:
+        for process in workers:
+            process.start()
+            started.append(process)
         while len(samples) < target:
             try:
                 sample, same = results.get(timeout=5)
@@ -78,11 +82,15 @@ def main():
                 save(samples)
                 print(f"Recorded {len(samples)} moves, agreement: {agreed / added:.1%}")
     finally:
-        for process in workers:
-            process.terminate()
-        if samples:
-            save(samples)
-        print(f"Saved {len(samples)} moves")
+        try:
+            for process in started:
+                process.terminate()
+                process.join()
+            if samples:
+                save(samples)
+            print(f"Saved {len(samples)} moves")
+        finally:
+            stop_servers(servers)
 
 
 if __name__ == "__main__":
